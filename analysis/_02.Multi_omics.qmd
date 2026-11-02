@@ -1,0 +1,1132 @@
+# Multi-omics analysis
+
+Saved input bundles and MOFA fits are reused. This section defines temporal
+programs, their feature associations and global pathways, followed by cardiac
+structural and metabolic panels (Figure 2, Figures 4–5 components;
+Supplementary Figures 3–4 and 8A). Cross-tissue plots are in analysis 04.
+
+## Model inputs and dimensionality
+
+
+```{r}
+#| label: mofa-model-folders
+#| message: false
+#| warning: false
+#| cache: false
+
+# Prepare the configured input and model output directories for this stage.
+safe_mkdirs(c(
+  PATH.MULTI_OMIC_RESULTS_PRE_MODEL_FILES,
+  PATH.MULTI_OMIC_RESULTS_MODEL
+))
+```
+
+### Select the features of interest
+
+```{r}
+#| label: mofa-prepare-inputs
+#| message: false
+#| warning: false
+#| cache: false
+
+# Filter the shared HEART data and save a MOFA input bundle when missing or requested.
+# The mapping helper uses the original rat_ensembl_id and rat_gene_name columns.
+if (!file.exists(MOFA_INPUT_MODEL_FILE) || PARAM.MULTI_OMICS_MODEL_MAKE_INPUT) {
+  epigenetic_region <- read.delim(
+    PATH.EPIGENETIC_REGION_MAP_FILE,
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+
+  res_mofa <- prepare_input_for_MOFA(
+    list_de_test = list_de_test,
+    list_norm_data = list_norm_data,
+    PHENO = PHENO,
+    feature_to_gene = feature_to_gene,
+    epigenetic_feature_to_gene = epigenetic_region,
+    save_inputs_rds = TRUE,
+    save_overview_png = FALSE,
+    outdir = PATH.MULTI_OMIC_RESULTS_PRE_MODEL_FILES,
+    inputs_rds_name = MOFA_INPUT_MODEL_FILE
+  )
+}
+```
+
+### Choose the number of factors
+
+```{r}
+#| label: mofa-k-sweep
+#| message: false
+#| warning: false
+#| cache: false
+
+# Fit or reload the configured K/seed grid and export sex-specific R² and activity metrics.
+# Disable reuse with the batch rerun flag after changing inputs or training settings.
+if (!file.exists(MOFA_BATCH_METRICS_FILE) || PARAM.MULTI_OMICS_MODEL_RERUN_BATCH) {
+  res_mofa <- readRDS(MOFA_INPUT_MODEL_FILE)
+  resK <- run_k_factors(
+    MOFAobject = res_mofa$MOFAobject,
+    K_grid = PARAM.MULTI_OMICS_MODEL_K_GRID,
+    seeds = PARAM.MULTI_OMICS_MODEL_SEEDS,
+    outdir = PATH.MULTI_OMIC_RESULTS_MODEL,
+    csv_name = basename(MOFA_BATCH_METRICS_FILE),
+    return_models = FALSE,
+    use_basilisk = TRUE,
+    overwrite = PARAM.MULTI_OMICS_MODEL_RERUN_BATCH
+  )
+}
+```
+
+```{r}
+#| label: mofa-k-diagnostics
+#| message: false
+#| warning: false
+#| cache: false
+
+render_saved_plot(
+  paths = MOFA_K_METRICS_PLOT_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Display variance explained, active factors, and single-view factors across seeds.
+    # Save the diagnostic panel to the configured filename and mark the selected K.
+    plot_mofa_k_metrics(
+      metrics_file = MOFA_BATCH_METRICS_FILE,
+      output_dir = PATH.MULTI_OMIC_RESULTS_MODEL,
+      output_file = MOFA_K_METRICS_PLOT_FILE,
+      male_col = PARAM.MALE_COLOR,
+      female_col = PARAM.FEMALE_COLOR,
+      shared_color = PARAM.SEX_SHARED_COLOR,
+      selected_k = PARAM.MULTI_OMICS_MODEL_k_FACTORS
+    )
+  }
+)
+```
+
+The saved K=2–15 sweep with ten seeds supports the selection of K=7: average mean R² across seeds is approximately 21% in females and 27% in males, while larger K values introduce additional active and single-view factors. These diagnostics summarize variation across seeds; they do not directly test alignment of individual factors between runs.
+
+### Train the selected final model
+
+```{r}
+#| label: mofa-final-model
+#| message: false
+#| warning: false
+#| cache: false
+
+# Train the selected model if its own HDF5 file is missing or a rerun is requested.
+# Use the configured PTM-corrected model path consumed by the following analysis pipelines.
+if (!file.exists(MOFA_FINAL_MODEL_PTM_CORRECTED_FILE) || PARAM.MULTI_OMICS_MODEL_RERUN_MODEL) {
+  res_mofa <- readRDS(MOFA_INPUT_MODEL_FILE)
+  MOFA_final <- train_mofa_final(
+    MOFAobject = res_mofa$MOFAobject,
+    outfile = MOFA_FINAL_MODEL_PTM_CORRECTED_FILE,
+    n_factors = PARAM.MULTI_OMICS_MODEL_k_FACTORS,
+    seed = PARAM.MULTI_OMICS_MODEL_FINAL_SEED
+  )
+}
+```
+
+## Factor trajectories and physiology
+
+
+```{r}
+#| label: mofa-samples-setup
+#| message: false
+#| warning: false
+#| cache: false
+
+safe_mkdirs(c(
+  PATH.MULTI_OMIC_RESULTS_SAMPLE_ANALYSIS,
+  PATH.MULTI_OMIC_RESULTS_SAMPLE_ANALYSIS_LOADINGS,
+  PATH.MULTI_OMIC_RESULTS_SAMPLE_ANALYSIS_COVARIABLES
+))
+sample_factor_order <- paste0("Factor", seq_len(PARAM.MULTI_OMICS_MODEL_k_FACTORS))
+```
+
+### Sample loadings and trajectories
+
+Saved loadings and statistics are reused by default. Existing manuscript PNGs
+are embedded without being redrawn. Explicitly enabling the final-model rerun
+flag also refreshes these dependent sample results.
+
+```{r}
+#| label: mofa-sample-loadings
+#| message: false
+#| warning: false
+#| cache: false
+
+# The model argument is evaluated only when loadings are explicitly recomputed.
+myFactors <- get_samples_loadings(
+  model = MOFA2::load_model(
+    MOFA_FINAL_MODEL_PTM_CORRECTED_FILE,
+    remove_inactive_factors = FALSE
+  ),
+  factors_to_flip = PARAM.MULTI_OMICS_FACTORS_TO_FLIP,
+  outfile = FACTOR_SAMPLES_LOADINGS_FILE,
+  overwrite = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+```
+
+#### Factor sample loadings boxplot
+
+```{r}
+#| label: mofa-sample-loadings-boxplot
+#| message: false
+#| warning: false
+#| cache: false
+
+render_saved_plot(
+  paths = MOFA_SAMPLE_BOXPLOT_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    plot_samples_loadings_boxplot(
+      myFactors = myFactors,
+      factors_to_plot = sample_factor_order,
+      output_path = MOFA_SAMPLE_BOXPLOT_FILE
+    )
+  }
+)
+```
+
+#### Factor z-score trajectories
+
+```{r}
+#| label: mofa-sample-zscore-trend
+#| message: false
+#| warning: false
+#| cache: false
+
+render_saved_plot(
+  paths = MOFA_SAMPLE_ZSCORE_TREND_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    plot_factor_z_trajectories(
+      myFactors = myFactors,
+      female_color = PARAM.FEMALE_COLOR,
+      male_color = PARAM.MALE_COLOR,
+      factors_order = sample_factor_order,
+      facet_scales = "fixed",
+      output_file = MOFA_SAMPLE_ZSCORE_TREND_FILE
+    )
+  }
+)
+```
+
+#### Joint female/male trajectory dendrogram
+
+```{r}
+#| label: mofa-sample-trend-dendrogram
+#| message: false
+#| warning: false
+#| cache: false
+#| fig-width: 5
+#| fig-height: 2.7
+
+render_saved_plot(
+  paths = MOFA_SAMPLE_DENDROGRAM_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    traj_mat <- get_trajectory_matrix(myFactors)
+    plot_trend_correlation_dendrogram(
+      traj_mat = traj_mat,
+      sex_filter = "both_sex",
+      female_color = PARAM.FEMALE_COLOR,
+      male_color = PARAM.MALE_COLOR,
+      cut_r = PARAM.MOFA_SAMPLE_TREND_CORRELATION_CUTOFF,
+      use_abs_r = PARAM.MOFA_SAMPLE_TREND_USE_ABS_CORRELATION,
+      corr_method = PARAM.MOFA_SAMPLE_TREND_CORRELATION_METHOD,
+      horiz = FALSE,
+      width = 5,
+      height = 2.7,
+      show_legend = FALSE,
+      main_title = "Temporal factor correlations",
+      output_dir = PATH.MULTI_OMIC_RESULTS_SAMPLE_ANALYSIS_LOADINGS
+    )
+  }
+)
+```
+
+### Loadings compared with SED and the preceding timepoint
+
+The full pairwise table is retained because BH adjustment is calculated across
+all timepoint pairs within each factor and sex. The manuscript heatmap displays
+the comparisons with SED and with the preceding timepoint.
+
+```{r}
+#| label: mofa-sample-pairwise-statistics
+#| message: false
+#| warning: false
+#| cache: false
+
+wilcox_loadings_tp_vs_tp <- read_or_compute_analysis_table(
+  path = MOFA_SAMPLE_COMPARISON_STATS_FILE,
+  overwrite = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL,
+  compute = function() compute_signif_loadings_tp_vs_tp(myFactors)
+)
+```
+
+```{r}
+#| label: mofa-sample-sed-prev-comparisons
+#| message: false
+#| warning: false
+#| cache: false
+#| fig-width: 12
+#| fig-height: 1.5
+
+render_saved_plot(
+  paths = MOFA_SAMPLE_SED_PREV_HEATMAP_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    plot_tp_vs_sed_prev_tp_wide_heatmap(
+      wilcox_res = wilcox_loadings_tp_vs_tp,
+      sex_colors = c(female = PARAM.FEMALE_COLOR, male = PARAM.MALE_COLOR),
+      output_file = MOFA_SAMPLE_SED_PREV_HEATMAP_FILE,
+      width = 12,
+      height = 1.5,
+      compact = TRUE
+    )
+  }
+)
+```
+
+### Physiological covariable associations
+
+The saved statistics describe sex-specific factor associations with physiological
+changes (post minus pre), or post-only values when a pre measurement is absent.
+The underlying preparation and correlation functions remain available for an
+explicit recalculation.
+
+```{r}
+#| label: mofa-sample-covariable-associations
+#| message: false
+#| warning: false
+#| cache: false
+#| fig-width: 8.6
+#| fig-height: 3.6
+
+cor_data <- read_or_compute_analysis_table(
+  path = MOFA_COVARIABLE_STATS_FILE,
+  overwrite = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL,
+  compute = function() {
+    prepare_mofa_covariate_correlations(
+      myFactors = myFactors,
+      PHENO = PHENO,
+      factor_levels = sample_factor_order,
+      rename_map = PARAM.MOFA_COVARIABLE_RENAME_MAP,
+      metric_order = PARAM.MOFA_COVARIABLE_ORDER,
+      corr_method = PARAM.MOFA_COVARIABLE_CORRELATION_METHOD
+    )
+  }
+)
+
+render_saved_plot(
+  paths = MOFA_COVARIABLE_BUBBLE_PLOT_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    factor_covariable_association_heatmap(
+      cor_df_filt = cor_data,
+      factors = sample_factor_order,
+      metric_levels = PARAM.MOFA_COVARIABLE_ORDER,
+      save_png = TRUE,
+      png_path = MOFA_COVARIABLE_BUBBLE_PLOT_FILE,
+      male_color = PARAM.MALE_COLOR,
+      female_color = PARAM.FEMALE_COLOR,
+      size_sig = 2.75,
+      size_tendency = 1.75,
+      size_bg = .5,
+      width = 8.6,
+      height = 3.6,
+      cell_width_mm = 10.75,
+      cell_height_mm = 7.8,
+      compact = TRUE,
+      correlation_label = paste(tools::toTitleCase(PARAM.MOFA_COVARIABLE_CORRELATION_METHOD), "r")
+    )
+  }
+)
+```
+
+## Factor-associated features
+
+
+```{r}
+#| label: mofa-features-setup
+#| message: false
+#| warning: false
+#| cache: false
+
+safe_mkdirs(c(
+  PATH.MULTI_OMIC_RESULTS_FEATURES_ANALYSIS_R2_MATRIX,
+  PATH.MULTI_OMIC_RESULTS_FEATURES_ANALYSIS_FEATURE_SELECTION,
+  dirname(TOP_FEATURES_CORRELATION_FILE),
+  dirname(MOFA_FEATURE_TIER_SCORES_FILE),
+  PATH.MULTI_OMIC_FEATURE_INDIVIDUAL_TRENDS
+))
+
+# Preserve saved statistics and the legacy selection exports used downstream.
+if (!PARAM.MULTI_OMICS_MODEL_RERUN_MODEL) {
+  require_saved_tables(c(
+    MOFA_VARIANCE_TABLE_FILE, FEATURES_WEIGHTS_FILE,
+    TOP_FEATURES_CORRELATION_FILE, MOFA_FEATURE_TIER_SCORES_FILE,
+    SELECTED_FEATURES_FILE, SELECTED_FEATURES_WITH_SCORE_FILE
+  ))
+}
+```
+
+### Variance explained
+
+The saved factor/omic/sex table and the horizontal stacked-bar figure are retained.
+Both are reused by default; model variance is recalculated only on an explicit rerun.
+
+```{r}
+#| label: mofa-features-variance
+#| message: false
+#| warning: false
+#| cache: false
+
+df_variance <- read_or_compute_analysis_table(
+  check_names = FALSE,
+  path = MOFA_VARIANCE_TABLE_FILE,
+  overwrite = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL,
+  compute = function() {
+    get_variance_long(MOFA2::load_model(
+      MOFA_FINAL_MODEL_PTM_CORRECTED_FILE, remove_inactive_factors = FALSE
+    ))
+  }
+)
+render_saved_plot(
+  paths = MOFA_VARIANCE_HORIZONTAL_PLOT_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() plot_variance_barplot_horizontal(df_variance, MOFA_VARIANCE_HORIZONTAL_PLOT_FILE)
+)
+```
+
+### Saved feature weights and associations
+
+The feature-weight and sex-specific correlation tables support the retained
+figures and later enrichment. Cumulative absolute-weight selection remains a
+calculation feeding correlations; its exploratory plot and exports are omitted.
+
+```{r}
+#| label: mofa-feature-weights
+#| message: false
+#| warning: false
+#| cache: false
+
+# The model argument is evaluated only when weights are explicitly refreshed.
+myFeatures <- get_feature_weights(
+  model = MOFA2::load_model(
+    MOFA_FINAL_MODEL_PTM_CORRECTED_FILE, remove_inactive_factors = FALSE
+  ),
+  output_path = FEATURES_WEIGHTS_FILE
+)
+```
+
+```{r}
+#| label: mofa-feature-factor-correlations
+#| message: false
+#| warning: false
+#| cache: false
+
+top_features_correlation <- read_or_compute_analysis_table(
+  check_names = FALSE,
+  path = TOP_FEATURES_CORRELATION_FILE,
+  overwrite = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL,
+  compute = function() {
+    selected_weights <- select_mofa_features_by_weight(myFeatures, cum_pct = 0.50)
+    correlations <- compute_spearman_correlation(
+      selected_table = selected_weights,
+      factors_samples_path = FACTOR_SAMPLES_LOADINGS_FILE,
+      list_norm_data = list_norm_data,
+      sex_col = "Sex", sample_col = "Sample", factor_col = "factor",
+      score_col = "value", views_col = "view_raw", feature_col = "feature_ID",
+      method = PARAM.MOFA_FEATURE_CORRELATION_METHOD,
+      min_n = 5, verbose = TRUE
+    )
+    correlations <- correlations %>%
+      group_by(factor, view) %>%
+      mutate(
+        male_padj = p.adjust(male_pvalue, method = "BH"),
+        female_padj = p.adjust(female_pvalue, method = "BH")
+      ) %>%
+      ungroup()
+    unique(left_join(correlations, feature_to_gene, by = "feature_ID"))
+  }
+)
+```
+
+#### Saved concordance annotations
+
+The scored feature table remains the input used for the retained log2FC plot.
+Existing tiers and correlations are preserved; standalone score/QC plots are omitted.
+
+```{r}
+#| label: mofa-feature-tier-scores
+#| message: false
+#| warning: false
+#| cache: false
+
+top_features_correlation_with_score <- compute_mofa_tier_scores(
+  selected_features = top_features_correlation,
+  myFactors = read.table(FACTOR_SAMPLES_LOADINGS_FILE, sep = "\t", header = TRUE),
+  list_de_test = list_de_test,
+  list_norm_data = list_norm_data,
+  path_to_save = MOFA_FEATURE_TIER_SCORES_FILE,
+  factor_z_cutoff = 1,
+  feature_move_cutoff = 0.5,
+  p_val_cutoff = 0.01,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+```
+
+### Factor 2 RNA/protein log2FC correspondence at 8 weeks
+
+```{r}
+#| label: mofa-feature-logfc-correlations
+#| message: false
+#| warning: false
+#| cache: false
+
+genes_to_label <- c(
+  "Klhl40", "Eno3", "Ncam1", "Atp6v1g2", "Acox1", "Fhl1", "Ldb3", "Hsph1",
+  "Ucp3", "Tfrc", "Wfdc1", "Slc4a1", "Coq10a"
+)
+render_saved_plot(
+  paths = MOFA_FEATURE_LOGFC_PLOT_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    feature_level_log2FC_factor_factor_correlation_plot(
+      de_list = list_de_test,
+      selected_features = top_features_correlation_with_score,
+      target_factor = "Factor2", tp = "8w", genes_to_label = genes_to_label,
+      output_path = MOFA_FEATURE_LOGFC_PLOT_FILE
+    )
+  }
+)
+```
+
+### Individual factor/sex feature trajectories
+
+The fourteen individual panels are retained. Saved panels are embedded without
+redrawing; the plotting function saves only missing panels unless explicitly refreshed.
+
+```{r}
+#| label: mofa-feature-individual-expression-trends
+#| message: false
+#| warning: false
+#| cache: false
+
+feature_factor_order <- paste0("Factor", seq_len(PARAM.MULTI_OMICS_MODEL_k_FACTORS))
+individual_trend_files <- file.path(
+  PATH.MULTI_OMIC_FEATURE_INDIVIDUAL_TRENDS,
+  as.vector(rbind(paste0(feature_factor_order, "_F.png"), paste0(feature_factor_order, "_M.png")))
+)
+render_saved_plot(
+  paths = individual_trend_files,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    plot_individual_feature_trends(
+      top_features_df = top_features_correlation,
+      norm_data_list = list_norm_data,
+      female_color = PARAM.FEMALE_COLOR,
+      male_color = PARAM.MALE_COLOR,
+      individual_plot_folder = PATH.MULTI_OMIC_FEATURE_INDIVIDUAL_TRENDS,
+      individual_fig_width = 3,
+      individual_fig_height = 3,
+      count_label_size = 3.8,
+      overwrite = PARAM.REDRAW_PLOTS
+    )
+  }
+)
+```
+
+## Global factor-associated pathway enrichment
+
+```{r}
+#| label: mofa-enrichment-inputs
+#| cache: false
+#| message: false
+#| warning: false
+
+safe_mkdirs(c(
+  PATH.MULTI_OMIC_GLOBAL_ORA,
+  PATH.MULTI_OMIC_GLOBAL_ORA_SUMMARY
+))
+
+selected_features <- read.table(SELECTED_FEATURES_WITH_SCORE_FILE, sep = "\t", header = TRUE)
+features_weights <- read.table(FEATURES_WEIGHTS_FILE, sep = "\t", header = TRUE)
+top_features_correlation <- read.table(TOP_FEATURES_CORRELATION_FILE, sep = "\t", header = TRUE)
+```
+
+```{r}
+#| label: mofa-global-ora
+#| cache: false
+#| message: false
+#| warning: false
+
+run_global_ora_multiomic(
+  df_correlations = selected_features,
+  df_weights = features_weights,
+  path_feature_to_gene = PATH.FEATURE_TO_GENE_FILE,
+  output_folder = PATH.MULTI_OMIC_GLOBAL_ORA,
+  padj_cutoff = 0.05,
+  cor_cutoff = 0.4,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL,
+  sources = c("KEGG", "REAC", "MitoCarta", "GO:BP"),
+  mitocarta_gmx_path = PATH.MITOCARTA_GMT_FILE,
+  path_list_norm_data = file.path(PATH.QC_NORM_FILES, RN7_NORMALIZED_CACHE_FILENAMES[["HEART"]])
+)
+```
+
+```{r}
+#| label: mofa-global-enrichment-summary
+#| cache: false
+#| message: false
+#| warning: false
+
+pathways_to_show <- tibble::tribble(
+  ~kinetic_class, ~factor_order, ~factor, ~bio_category, ~term_name,
+
+  # Sustained / progressive programs
+  "Sustained / progressive", 1, "Factor2", "Immune / coagulation", "Complement and coagulation cascades",
+  "Sustained / progressive", 1, "Factor2", "Cardiac structure / function", "Cytoskeleton in muscle cells",
+  "Sustained / progressive", 1, "Factor2", "Lipid / fuel metabolism", "PI Metabolism",
+  "Sustained / progressive", 1, "Factor2", "Cardiac structure / function", "Cardiac conduction",
+  "Sustained / progressive", 1, "Factor2", "Immune / coagulation", "humoral immune response",
+  "Sustained / progressive", 1, "Factor2", "Cardiac structure / function", "Integrin signaling",
+
+  # Early / transient programs
+  "Early / transient", 2, "Factor1", "Lipid / fuel metabolism", "Glucagon signaling pathway",
+
+  "Early / transient", 3, "Factor3", "Cardiac structure / function", "muscle structure development",
+
+  "Early / transient", 4, "Factor4", "Translation / protein turnover", "Ribosome",
+  "Early / transient", 4, "Factor4", "Lipid / fuel metabolism", "PPAR signaling pathway",
+  "Early / transient", 4, "Factor4", "Lipid / fuel metabolism", "fatty acid oxidation",
+  "Early / transient", 4, "Factor4", "Lipid / fuel metabolism", "Peroxisome",
+  "Early / transient", 4, "Factor4", "Cardiac structure / function", "Glutamatergic synapse",
+  "Early / transient", 4, "Factor4", "Cardiac structure / function", "regulation of heart rate",
+
+  # Delayed / sex-shifted programs
+  "Delayed / sex-shifted", 5, "Factor5", "Mitochondrial energy", "oxoacid metabolic process",
+  "Delayed / sex-shifted", 5, "Factor5", "Cardiac structure / function", "Adrenergic signaling in cardiomyocytes",
+  "Delayed / sex-shifted", 5, "Factor5", "Cardiac structure / function", "Muscle contraction",
+  "Delayed / sex-shifted", 5, "Factor5", "Cardiomyopathy", "Hypertrophic cardiomyopathy",
+  "Delayed / sex-shifted", 5, "Factor5", "Mitochondrial energy", "Aerobic respiration and respiratory electron transport",
+
+  "Delayed / sex-shifted", 6, "Factor6", "Mitochondrial energy", "Valine, leucine and isoleucine degradation",
+  "Delayed / sex-shifted", 6, "Factor6", "Mitochondrial energy", "Aerobic respiration and respiratory electron transport",
+  "Delayed / sex-shifted", 6, "Factor6", "Mitochondrial energy", "oxoacid metabolic process",
+  "Delayed / sex-shifted", 6, "Factor6", "Lipid / fuel metabolism", "fatty acid oxidation",
+  "Delayed / sex-shifted", 6, "Factor6", "Mitochondrial energy", "Regulation of pyruvate dehydrogenase (PDH) complex",
+  "Delayed / sex-shifted", 6, "Factor6", "Cardiac structure / function", "Cytoskeleton in muscle cells",
+  "Delayed / sex-shifted", 6, "Factor6", "Cardiomyopathy", "Arrhythmogenic right ventricular cardiomyopathy",
+  "Delayed / sex-shifted", 6, "Factor6", "Cardiac structure / function", "cardiac muscle tissue morphogenesis",
+  "Delayed / sex-shifted", 6, "Factor6", "Cardiomyopathy", "Hypertrophic cardiomyopathy",
+  "Delayed / sex-shifted", 6, "Factor6", "Cardiomyopathy", "Dilated cardiomyopathy",
+
+  "Delayed / sex-shifted", 7, "Factor7", "Lipid / fuel metabolism", "PPAR signaling pathway",
+  "Delayed / sex-shifted", 7, "Factor7", "Cardiac structure / function", "extracellular matrix organization",
+  "Delayed / sex-shifted", 7, "Factor7", "Cardiac structure / function", "Integrin signaling"
+) |>
+  dplyr::mutate(
+    kinetic_class = factor(
+      kinetic_class, levels = PARAM.MOFA_ENRICHMENT_KINETIC_CLASS_ORDER
+    ),
+    factor = factor(factor, levels = PARAM.MOFA_ENRICHMENT_FACTOR_ORDER),
+    bio_category = factor(bio_category, levels = PARAM.MOFA_ENRICHMENT_CATEGORY_ORDER)
+  )
+
+ora_plot_res <- build_kinetic_enrichment_summary(
+  enrichment_dir = PATH.MULTI_OMIC_GLOBAL_ORA,
+  selected_pathways = pathways_to_show,
+  output_dir = PATH.MULTI_OMIC_GLOBAL_ORA_SUMMARY,
+  plot_name = "Enrichment_summary",
+  combined_width = 12,
+  combined_height = 4.5,
+  overwrite = PARAM.REDRAW_PLOTS
+)
+knitr::include_graphics(unlist(ora_plot_res$saved_files))
+```
+
+## Cardiac structural and electromechanical panels
+
+```{r}
+#| label: cardiac-transcript-protein-heatmaps
+#| cache: false
+
+cardiac_structure_genes <- list(
+  ECM = c(
+    "Fn1",
+    "Sparc",
+    "Thsd4",
+    "Col6a6",
+    "Lox",
+    "Fbn1",
+    "Cspg4",
+    "Sned1",
+    "Svep1",
+    "Nid1",
+    "Npnt",
+    "Scube3"
+  ),
+  Costamere = c(
+    "Itga7",
+    "Dag1",
+    "Sgcb",
+    "Sgcd",
+    "Itga5",
+    "Pdlim3",
+    "Csrp3",
+    "Nrap",
+    "Xirp2",
+    "Ldb3",
+    "Fhl1",
+    "Des",
+    "Synm"
+  ),
+  Sarcomere = c(
+    "Myom2",
+    "Mybpc3",
+    "Ttn",
+    "Nexn",
+    "Hspb6",
+    "Tnnc1",
+    "Lmod2",
+    "Myh6",
+    "Myh7",
+    "Myl2",
+    "Myl3",
+    "Capza2",
+    "Lmod1",
+    "Tpm1"
+  ),
+  Intercalated_disc = c(
+    "Ctnna1",
+    "Ctnnb1",
+    "Gja1",
+    "Dmd",
+    "Dsp",
+    "Dsg2"
+  ),
+  Membrane_Ca2 = c(
+    "Cacnb2",
+    "Camk2g",
+    "Jph2",
+    "Atp1a1",
+    "Atp1b1",
+    "Atp2a2",
+    "Atp2b1",
+    "Atp2b4",
+    "Cacna1c",
+    "Cacna2d1",
+    "Popdc1",
+    "Scn5a",
+    "Slc8a1",
+    "Cacna2d2",
+    "Pdcd6"
+  )
+)
+
+render_saved_plot(
+  paths = file.path(PATH.CARDIAC_TRANSCRIPT_PROTEIN_HEATMAPS, c("Costamere.png", "Costamere_global_legend.png", "ECM.png", "ECM_global_legend.png", "Intercalated_disc.png", "Intercalated_disc_global_legend.png", "Membrane_Ca2_global_legend.png", "Membrane_ca2.png", "Sarcomere.png", "Sarcomere_global_legend.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # 1. Map each curated cardiac gene set to transcript/protein feature IDs.
+    cardiac_structure_heatmaps <- purrr::imap(
+      cardiac_structure_genes,
+      function(representative_genes, category_name) {
+        representative_features <- unique(
+          feature_to_gene$feature_ID[
+            feature_to_gene$rat_gene_name %in% representative_genes &
+              feature_to_gene$Omic %in% c("transcriptomic", "proteomic")
+          ]
+        )
+
+        # 2. Keep MOFA-selected features and save the heatmap plus its shared legend.
+        # The helper ranks duplicate gene/omic features and marks raw p <= 0.01.
+        # Fixed cell dimensions keep all panels at the same scale; height adapts.
+        plot_feature_timewise_heatmap(
+          feature_ids = representative_features,
+          gene_order = representative_genes,
+          plot_name = category_name,
+          de_list = list_de_test,
+          feature_to_gene_tbl = feature_to_gene,
+          output_dir = PATH.CARDIAC_TRANSCRIPT_PROTEIN_HEATMAPS,
+          width = 2.6,
+          height = NULL,
+          cell_width_mm = 4,
+          cell_height_mm = 3.6,
+          row_gap_mm = 0.9,
+          column_gap_mm = 0,
+          gene_label_width_mm = 16,
+          gene_group_bar_width = 0.8,
+          text_size = 7.5,
+          star_size = 10,
+          color_palette = c("#2166AC", "white", "#B2182B"),
+          global_legend_width = 6.8,
+          global_legend_height = 0.65,
+          selected_features_tbl = selected_features,
+          output_format = "png",
+          restrict_to_selected_features = TRUE
+        )
+      }
+    )
+
+  }
+)
+```
+
+```{r}
+#| label: cardiac-curated-ptm-site-heatmap
+#| cache: false
+
+cardiac_ptm_sites <- tibble::tribble(
+  ~gene,     ~ptm_omic,          ~site_label,        ~site_regex,          ~compartment,           ~biology_note,                              ~why_retain,
+  "Ctnnb1",  "Phosphorylation",  "S552",             "S552",              "Intercalated disc",    "Adherens junction / beta-catenin signaling", "Functionally characterized; striking early female decrease",
+  "Scn5a",   "Phosphorylation",  "S43",              "^S43s$",            "Excitation / Ca2+",    "NaV1.5 / sarcolemmal excitability",          "Very clean sustained female/male increase; CaMKII-sensitive orthologous N-terminal site",
+  "Csrp3",   "Phosphorylation",  "S95",              "^S95s$",            "Costamere",            "Z-disc mechanosensing",                      "Conserved cardiac site; late male-biased increase",
+  "Nrap",    "Phosphorylation",  "S275",             "S275",              "Costamere",            "Z-disc / myofibril anchoring",               "Sustained male increase; exact site increased in HFpEF",
+  "Myom2",   "Phosphorylation",  "S535",             "S535",              "Sarcomere",            "M-line / sarcomeric anchoring",              "Progressive increase; exact site increased in HFpEF",
+  "Mybpc3",  "Phosphorylation",  "S279",             "^S279s$",           "Sarcomere",            "Thick-filament regulation",                  "Strongest mechanistically characterized site; transient female decrease",
+  "Myh6",    "Phosphorylation",  "S1201",            "S1201",             "Sarcomere",            "Thick-filament molecular motor",             "Exceptionally clean sustained increase; site function unknown",
+  "Jph2",    "Phosphorylation",  "S164/S165/S168",   "^S164sS165sS168s$", "Excitation / Ca2+",    "Dyad organization / E-C coupling",           "Only JPH2 peptide with a convincing early female response"
+)
+
+render_saved_plot(
+  paths = file.path(PATH.CARDIAC_PTM_EXPLORATION, "candidate_cardiac_ptm_site_log2FC_heatmap.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Match the configured cardiac sites and display existing timewise PTM log2FC.
+    # Save the heatmap and matching/statistics tables; stars mark raw p <= 0.01.
+    cardiac_ptm_site_heatmap <- plot_cardiac_candidate_ptm_site_heatmap(
+      candidate_sites = cardiac_ptm_sites,
+      list_de_test = list_de_test,
+      feature_to_gene = feature_to_gene,
+      output_dir = PATH.CARDIAC_PTM_EXPLORATION,
+      p_cutoff = 0.01,
+      plot_name = "candidate_cardiac_ptm_site_log2FC_heatmap",
+      color_limits = c(-1, 0, 1),
+      color_palette = c("dodgerblue4", "white", "firebrick3"),
+      width = 5.4,
+      height = 3.8,
+      output_format = "png"
+    )
+
+
+  }
+)
+```
+
+## Cardiac metabolic panels
+
+```{r}
+#| label: metabolism-heart-pathway-trends
+#| cache: false
+
+metabolic_pathways <- list(
+  Fatty_acid_handling = list(
+    title = "Fatty-acid handling",
+    plot_stub = "Fatty_acid_handling",
+    terms = c(
+      "fatty acid metabolic process",
+      "lipid transport",
+      "fatty acid transport",
+      "long-chain fatty acid transport",
+      "lipid modification",
+      "Fatty acyl-CoA biosynthesis",
+      "Synthesis of very long-chain fatty acyl-CoAs",
+      "Metabolism of lipids"
+    ),
+    trend_selected_genes = c("Lpl", "Fabp3", "Fabp4", "Acsl1", "Acsl6", "Plin5", "Mlycd", "Crat", "Acot7", "Acot9")
+  ),
+  Peroxisomal_lipid_metabolism = list(
+    title = "Peroxisomal lipid metabolism",
+    plot_stub = "Peroxisomal_lipid_metabolism",
+    terms = c(
+      "Peroxisomal lipid metabolism",
+      "Peroxisome"
+    )
+  ),
+  Mitochondrial_fatty_acid_beta_oxidation = list(
+    title = "Mitochondrial FAO",
+    plot_stub = "Mitochondrial_fatty_acid_beta_oxidation",
+    terms = c(
+      "fatty acid beta-oxidation",
+      "fatty acid oxidation",
+      "fatty acid beta-oxidation using acyl-CoA dehydrogenase",
+      "mitochondrial fatty acid beta-oxidation of saturated fatty acids",
+      "Mitochondrial Fatty Acid Beta-Oxidation"
+    )
+  ),
+  Pyruvate_routing_PDH_regulation = list(
+    title = "Pyruvate routing and PDH regulation",
+    plot_stub = "Pyruvate_routing_PDH_regulation",
+    terms = c(
+      "Pyruvate metabolism",
+      "Regulation of pyruvate dehydrogenase (PDH) complex",
+      "PDH complex synthesizes acetyl-CoA from PYR",
+      "Regulation of pyruvate metabolism"
+    )
+  ),
+  BCAA_amino_acid_input = list(
+    title = "BCAA / amino-acid input",
+    plot_stub = "BCAA_amino_acid_input",
+    terms = c(
+      "branched-chain amino acid catabolic process",
+      "branched-chain amino acid metabolic process",
+      "Valine, leucine and isoleucine degradation",
+      "Branched-chain amino acid catabolism",
+      "L-amino acid catabolic process"
+    )
+  ),
+  TCA_cycle = list(
+    title = "TCA cycle",
+    plot_stub = "TCA_cycle",
+    terms = c(
+      "tricarboxylic acid cycle",
+      "Citrate cycle (TCA cycle)",
+      "Citric acid cycle (TCA cycle)",
+      "acetyl-CoA metabolic process",
+      "succinate metabolic process"
+    )
+  ),
+  ETC_OXPHOS = list(
+    title = "ETC / OXPHOS",
+    plot_stub = "ETC_OXPHOS",
+    terms = c(
+      "aerobic respiration",
+      "electron transport chain",
+      "respiratory electron transport chain",
+      "oxidative phosphorylation",
+      "ATP synthesis coupled electron transport",
+      "mitochondrial ATP synthesis coupled electron transport",
+      "Oxidative phosphorylation",
+      "Aerobic respiration and respiratory electron transport",
+      "Respiratory electron transport",
+      "mitochondrial electron transport, NADH to ubiquinone"
+    )
+  ),
+  Mitochondrial_gene_expression_maintenance = list(
+    title = "Mitochondrial gene expression / maintenance",
+    plot_stub = "Mitochondrial_gene_expression_maintenance",
+    terms = c(
+      "mitochondrion organization",
+      "mitochondrial translation",
+      "mitochondrial gene expression",
+      "Mitochondrial biogenesis",
+      "Mitochondrial protein degradation"
+    )
+  ),
+  Mitochondrial_cofactors_redox_metabolism = list(
+    title = "Mitochondrial cofactors and redox metabolism",
+    plot_stub = "Mitochondrial_cofactors_redox_metabolism",
+    terms = c(
+      "Lipoic acid metabolism",
+      "Biosynthesis of cofactors",
+      "ubiquinone biosynthetic process",
+      "ubiquinone metabolic process",
+      "quinone metabolic process",
+      "Metabolism of vitamins and cofactors"
+    )
+  )
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_HEART_TRENDS, c("BCAA_amino_acid_input_HEART.png", "ETC_OXPHOS_HEART.png", "Fatty_acid_handling_HEART.png", "Mitochondrial_cofactors_redox_metabolism_HEART.png", "Mitochondrial_fatty_acid_beta_oxidation_HEART.png", "Mitochondrial_gene_expression_maintenance_HEART.png", "Peroxisomal_lipid_metabolism_HEART.png", "Pyruvate_routing_PDH_regulation_HEART.png", "TCA_cycle_HEART.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Plot curated pathways using cached tissue data and cardiac-selected assignments.
+    metabolism_trends <- plot_metabolic_pathway_trends(
+      tissues = "HEART",
+      modules = metabolic_pathways,
+      output_dir = PATH.METABOLISM_HEART_TRENDS,
+      selected_features_tbl = read.table(
+        MOFA_SELECTED_FEATURES_FILE, sep = "\t", header = TRUE
+      ),
+      feature_to_gene_tbl = feature_to_gene,
+      rerun_plot = TRUE,
+      width = 3
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-heart-transcript-protein-mini-heatmaps
+#| cache: false
+
+heart_metabolic_examples <- list(
+  Lipid_handling = list(title = "Lipid handling", example_genes = c("Lpl", "Plin5")),
+  Peroxisomal_metabolism = list(title = "Peroxisomal metabolism", example_genes = c("Acox1", "Phyh")),
+  Pyruvate_entry = list(title = "Pyruvate entry / PDH gate", example_genes = c("Pdha1", "Dlat")),
+  Mitochondrial_beta_oxidation = list(title = "Mitochondrial β-oxidation", example_genes = c("Acadvl", "Hadhb")),
+  ETC_OXPHOS = list(title = "ETC / OXPHOS", example_genes = c("Ndufs1", "Atp5f1b")),
+  TCA_cycle = list(title = "TCA cycle", example_genes = c("Sdha", "Aco2"))
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_MINI_HEATMAPS, c("ETC_OXPHOS_HEART.png", "Lipid_handling_HEART.png", "Mitochondrial_beta_oxidation_HEART.png", "Peroxisomal_metabolism_HEART.png", "Pyruvate_entry_HEART.png", "TCA_cycle_HEART.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    metabolism_mini_heatmaps <- plot_heart_metabolism_mini_heatmaps(
+      list_de_test = list_de_test,
+      feature_to_gene_tbl = feature_to_gene,
+      output_dir = PATH.METABOLISM_MINI_HEATMAPS,
+      modules = heart_metabolic_examples,
+      width = 2.5,
+      height = 1.2,
+      dpi = 600
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-curated-regulatory-ptm-heatmap
+#| cache: false
+
+metabolic_ptm_sites <- tibble::tribble(
+  ~function_step, ~human_gene_name, ~site_label, ~ptm_type, ~feature_ID,
+  "Lipid handling / FA entry", "PLIN5", "S175s", "Phosphorylation", "NP_001128109.1_S175s",
+  "Lipid handling / FA entry", "MLYCD", "K471k", "Acetylation", "NP_445929.2_K471k",
+  "PDH gate", "PDHA1", "K244k", "Acetylation", "NP_001004072.2_K244k",
+  "PDH gate", "PDHA1", "S239s", "Phosphorylation", "NP_001004072.2_S239s",
+  "PDH gate", "PDHA1", "Y242y", "Phosphorylation", "NP_001004072.2_Y242y",
+  "Mitochondrial FAO", "HADHA", "K728k", "Acetylation", "NP_570839.2_K728k",
+  "Mitochondrial FAO", "HADHA", "K350k", "Acetylation", "NP_570839.2_K350k",
+  "Mitochondrial FAO", "HADHA", "K406k", "Acetylation", "NP_570839.2_K406k",
+  "Mitochondrial FAO", "HADHB", "S345s", "Phosphorylation", "NP_598302.1_S345s",
+  "TCA cycle", "MDH2", "K239k", "Acetylation", "NP_112413.2_K239k",
+  "TCA cycle", "MDH2", "K307k", "Acetylation", "NP_112413.2_K307k",
+  "TCA cycle", "MDH2", "S326s", "Phosphorylation", "NP_112413.2_S326s",
+  "TCA cycle", "CS", "K393k", "Acetylation", "NP_570111.1_K393k",
+  "TCA cycle", "CS", "S226s", "Phosphorylation", "NP_570111.1_S226s",
+  "TCA cycle", "IDH2", "K256k", "Acetylation", "NP_001014183.1_K256k",
+  "TCA cycle", "IDH2", "K263k", "Acetylation", "NP_001014183.1_K263k",
+  "TCA cycle", "IDH2", "K272k", "Acetylation", "NP_001014183.1_K272k",
+  "TCA cycle", "IDH2", "Y247y", "Phosphorylation", "NP_001014183.1_Y247y",
+  "TCA cycle", "ACO2", "K401k", "Acetylation", "NP_077374.2_K401k",
+  "TCA cycle", "ACO2", "S535s", "Phosphorylation", "NP_077374.2_S535s",
+  "ETC / OXPHOS", "SDHB", "S224s", "Phosphorylation", "NP_001094009.1_S224s",
+  "ETC / OXPHOS", "NDUFS4", "S144s", "Phosphorylation", "NP_001020317.1_S144s"
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_PTM_EXPLORATION, "Curated_metabolism_PTM_heatmap.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Plot the curated protein-adjusted PTMs and export their timewise DE values.
+    metabolism_ptm_panel <- plot_curated_ptm_heatmap(
+      list_de_test = list_de_test,
+      selected_sites = metabolic_ptm_sites,
+      output_dir = PATH.METABOLISM_PTM_EXPLORATION
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-refmet-class-overview
+#| cache: false
+#| message: false
+#| warning: false
+
+# Summarize RefMet classes of factor-associated metabolites by sex, relative
+# to all metabolite features in the DE background; reuse saved tables if present.
+metabolite_factor_class_res <- summarize_metabolite_factor_classes(
+  list_de_test = list_de_test,
+  top_features_correlation = top_features_correlation,
+  output_dir = PATH.METABOLISM_REFMET_CLASS_OVERVIEW,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+```
+
+```{r}
+#| label: metabolism-heart-metabolite-summary
+#| cache: false
+
+metabolite_feature_ids <- list(
+  `01_glycolytic_pyruvate_side_carbon_handling` = c(
+    "lactate",
+    "dihydroxyacetone phosphate",
+    "2-phosphoglycerate+3-phosphoglycerate",
+    "phosphoenolpyruvate",
+    "fructose 6-phosphate",
+    "glycerol 3-phosphate"
+  ),
+  `02_pentose_intermediary_carbohydrate_metabolism` = c(
+    "sedoheptulose-7-phosphate",
+    "erythrose 4-phosphate",
+    "gluconate"
+  ),
+  `03_tca_central_carbon_metabolism` = c(
+    "Citrate",
+    "Isocitrate",
+    "Ketoglutarate",
+    "oxoglutarate",
+    "cis-aconitate"
+  ),
+  `04_bcaa_derived_carbon_entry` = c(
+    "ketoleucine",
+    "3-methyl-2-oxovalerate"
+  ),
+  `05_fatty_acid_peroxisomal_substrate_pools` = c(
+    "FA(26:0)",
+    "FA(24:0)",
+    "Car(4:0)"
+  ),
+  `06_mitochondrial_membrane_remodeling` = c(
+    "CL(76:12)_feature1",
+    "CL(72:8) M-2H_feature1"
+  )
+)
+
+metabolite_function_labels <- c(
+  `01_glycolytic_pyruvate_side_carbon_handling` = "Glycolytic / pyruvate-side carbon handling",
+  `02_pentose_intermediary_carbohydrate_metabolism` = "Pentose-phosphate-associated / intermediary carbon metabolism",
+  `03_tca_central_carbon_metabolism` = "TCA / central carbon metabolism",
+  `04_bcaa_derived_carbon_entry` = "BCAA-derived carbon entry",
+  `05_fatty_acid_peroxisomal_substrate_pools` = "Fatty-acid / acylcarnitine chain-length remodeling",
+  `06_mitochondrial_membrane_remodeling` = "Mitochondrial membrane remodeling"
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_HEART_METABOLITES, "HEART_metabolism_schema_metabolites_all_functions.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    metabolism_heart_metabolites <- plot_metabolism_metabolite_summary_heatmaps(
+      de_lists = list(HEART = list_de_test), tissues = "HEART", scope = "heart",
+      schema_feature_ids = metabolite_feature_ids, schema_labels = metabolite_function_labels,
+      output_dir = PATH.METABOLISM_HEART_METABOLITES, dpi = 600
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-atac-peak-examples
+#| cache: false
+
+atac_gene_groups <- list(
+  Fuel_carbon_routing = c("Gapdh", "Pdk4", "Slc25a42", "Abhd11"),
+  Mitochondrial_fuel_energy_support = c("Slc25a4", "Afg3l2", "Hspd1", "Fdxr")
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_ATAC_EXPLORATION, "ATAC_seq_peaks_examples.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Display normalized accessibility for the curated genes' MOFA-selected peaks.
+    atac_peak_examples <- plot_atac_peak_examples(
+      top_features_correlation = top_features_correlation,
+      list_norm_data = list_norm_data,
+      list_de_test = list_de_test,
+      metadata = metadata,
+      gene_groups = atac_gene_groups,
+      output_file = file.path(
+        PATH.METABOLISM_ATAC_EXPLORATION,
+        "ATAC_seq_peaks_examples.png"
+      )
+    )
+  }
+)
+```

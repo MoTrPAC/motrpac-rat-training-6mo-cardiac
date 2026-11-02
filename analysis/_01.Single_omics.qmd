@@ -1,0 +1,396 @@
+# Single-omics analysis
+
+This section describes cardiac responses, physiology, sex concordance and
+single-omic pathway enrichment (Figure 1; Supplementary Figures 1–2).
+Display selections are written immediately before their callers.
+
+```{r}
+#| label: single-omics-folders
+#| cache: false
+#| include: false
+
+# Prepare the output folders defined in config/paths.R for this analysis stage.
+safe_mkdirs(c(
+  PATH.SINGLE_OMICS_DATASETS_DESCRIPTION,
+  PATH.SINGLE_OMICS_COVARIABLES,
+  PATH.SINGLE_OMICS_ENRICHMENT
+))
+```
+
+## Molecular response counts and sex concordance
+
+```{r}
+#| label: single-omics-display-settings
+#| cache: false
+
+single_omics_cfg <- make_singleomics_cfg(
+  timepoints      = timepoints,
+  omic_renaming   = PARAM.OMIC_NAME,
+  omic_order      = PARAM.OMIC_ORDER,
+  omic_colors     = PARAM.OMIC_COLOR,
+  heatmap_max_red_color = PARAM.HEATMAP_MAX_COLOR_CODE,
+  male_color      = PARAM.MALE_COLOR,
+  female_color    = PARAM.FEMALE_COLOR
+)
+```
+
+```{r}
+#| label: heatmap-de-counts
+#| cache: false
+
+render_saved_plot(
+  paths = SINGLE_OMICS_DE_HEATMAP_FILE,
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Heatmap (adj p <= 0.05 only)
+    stats_005 <- compute_de_feature_stats(list_de_test, single_omics_cfg, single_omics_cfg$cutoff_defs[1, ])
+    plot_de_heatmap_percent_with_counts(
+      stats_df = stats_005,
+      cfg = single_omics_cfg,
+      out_png  = SINGLE_OMICS_DE_HEATMAP_FILE
+    )
+  }
+)
+```
+
+```{r}
+#| label: cutoff-relaxing
+#| cache: false
+
+render_saved_plot(
+  paths = c(file.path(PATH.SINGLE_OMICS_DATASETS_DESCRIPTION, SINGLE_OMICS_CUTOFF_COUNTS_PNG), file.path(PATH.SINGLE_OMICS_DATASETS_DESCRIPTION, SINGLE_OMICS_CUTOFF_JACCARD_PNG)),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Compare feature counts and female-male Jaccard overlap across the four
+    # significance cutoffs, then display both saved summary panels.
+    cutoff_relaxing <- plot_cutoff_relaxing_grouped_summary(
+      list_de_test = list_de_test,
+      cfg = single_omics_cfg,
+      out_dir      = PATH.SINGLE_OMICS_DATASETS_DESCRIPTION,
+      counts_png   = SINGLE_OMICS_CUTOFF_COUNTS_PNG,
+      jaccard_png  = SINGLE_OMICS_CUTOFF_JACCARD_PNG
+    )
+
+  }
+)
+```
+
+```{r}
+#| label: logfc-sex-comparison-heatmaps
+#| cache: false
+
+render_saved_plot(
+  paths = c(SINGLE_OMICS_LOGFC_CORRELATION_FILE, SINGLE_OMICS_EFFECT_RATIO_HEATMAP_FILE, SINGLE_OMICS_SE_RATIO_HEATMAP_FILE),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Match and summarize the same selected measurements once for all three panels.
+    plot_logfc_sex_comparison_heatmaps(
+      list_de_test = list_de_test,
+      cfg = single_omics_cfg,
+      correlation_out_png = SINGLE_OMICS_LOGFC_CORRELATION_FILE,
+      effect_out_png = SINGLE_OMICS_EFFECT_RATIO_HEATMAP_FILE,
+      se_out_png = SINGLE_OMICS_SE_RATIO_HEATMAP_FILE,
+      exclude_omics = c("RRBS", "ATAC_seq"),
+      p_cutoff = 0.01,
+      png_res = 600
+    )
+  }
+)
+```
+
+## Physiological responses
+
+The saved comparisons retain their original Wilcoxon tests and BH families.
+
+```{r}
+#| label: clinical-covariable-statistics
+#| cache: false
+
+stats_fdr <- read_or_compute_analysis_table(
+  path = SINGLE_OMICS_COVARIABLE_STATS_FILE,
+  overwrite = PARAM.SINGLE_OMICS_RECOMPUTE_SUMMARIES,
+  write_table = save_covariable_stats,
+  compute = function() {
+    phys_covariables <- build_phys_covariables(
+      age_keep = PARAM.SINGLE_OMICS_PHYSIOLOGY_AGE,
+      timepoint_levels = PARAM.SINGLE_OMICS_PHYSIOLOGY_TIMEPOINTS
+    )
+    compute_covariable_stats(phys_covariables,
+      timepoint_levels = PARAM.SINGLE_OMICS_PHYSIOLOGY_TIMEPOINTS)
+  }
+)
+knitr::kable(stats_fdr, caption = "Covariable Statistics (FDR)")
+```
+
+```{r}
+#| label: clinical-covariable-plots
+#| cache: false
+
+render_saved_plot(
+  paths = file.path(PATH.SINGLE_OMICS_COVARIABLES, c("Body_mass.png", "Corticosterone.png", "Glucose.png", "Insulin.png", "Ketones.png", "Lactate.png", "Leptin.png", "NEFA.png", "Percent_fat.png", "VO2max.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    phys_covariables <- build_phys_covariables(
+      age_keep = PARAM.SINGLE_OMICS_PHYSIOLOGY_AGE,
+      timepoint_levels = PARAM.SINGLE_OMICS_PHYSIOLOGY_TIMEPOINTS
+    )
+
+    save_covariables_panels(
+      phys_covariables = phys_covariables,
+      stats_fdr = stats_fdr,
+      outdir = PATH.SINGLE_OMICS_COVARIABLES,
+      male_color = PARAM.MALE_COLOR,
+      female_color = PARAM.FEMALE_COLOR,
+      timepoint_levels = PARAM.SINGLE_OMICS_PHYSIOLOGY_TIMEPOINTS,
+      p_cutoff = PARAM.SINGLE_OMICS_ALPHA
+    )
+
+  }
+)
+```
+
+## Gene Ontology enrichment and joint clustering
+
+Saved GSEA and joint-clustering caches are required in reuse mode.
+
+```{r}
+#| label: run-gsea
+#| cache: false
+#| message: false
+#| warning: false
+
+# Map features to Ensembl genes and run or reload GO:BP GSEA for each
+# non-metabolomic assay, sex, and training timepoint.
+feature_to_gene_gsea <- feature_to_gene
+colnames(feature_to_gene_gsea)[2] <- "ENSEMBL_ID"
+res_gsea <- run_single_omics_enrichment_GSEA(
+  list_de_test = list_de_test,
+  feature_to_gene = feature_to_gene_gsea,
+  single_omics_results_path = PATH.SINGLE_OMICS_RESULTS,
+  skip_if_rds_exists = PARAM.SINGLE_OMICS_REUSE_RESULTS
+)
+```
+
+```{r}
+#| label: run-clustering-multi-omics
+#| cache: false
+
+go_cluster_labels <- tibble::tribble(
+  ~cluster, ~cluster_name,
+   1L, "Oxidative energy metabolism",
+   2L, "Cytoskeleton/ECM",
+   4L, "Autophagy",
+   5L, "Microtubule/mitosis",
+   6L, "Morphogenesis",
+   7L, "Cardiac conduction/muscle contraction",
+   8L, "Homeostasis",
+   9L, "Cell migration/chemotaxis",
+  10L, "Immune response",
+  12L, "Cell-cell adhesion",
+  14L, "Ion transport",
+  15L, "Coagulation/stress response",
+  16L, "Chromatin organization/histones",
+  17L, "Growth factor pathway",
+  18L, "Lipid metabolism",
+  19L, "Circadian rythm",
+  20L, "Hormone/stimulus response",
+  21L, "Protein activity/signaling"
+)
+
+render_saved_plot(
+  paths = file.path(PATH.SINGLE_OMICS_GO_CLUSTERS, "Multi_omic_clustering.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Cluster GO terms jointly across omics and use the curated labels
+    # from the selection block beside the caller when drawing the cluster legend.
+    res_multi <- run_multi_omics_clustering(
+      single_omics_results_path = PATH.SINGLE_OMICS_RESULTS,
+      raw_omic_colors = PARAM.OMIC_COLOR_CODE,
+      omic_renaming   = PARAM.OMIC_NAME,
+      omic_order      = PARAM.OMIC_ORDER,
+      cluster_labels  = go_cluster_labels,
+      alpha_sig = PARAM.SINGLE_OMICS_ALPHA,
+      skip_if_outputs_exist = PARAM.SINGLE_OMICS_REUSE_RESULTS,
+      redraw = PARAM.REDRAW_PLOTS
+    )
+  }
+)
+```
+
+```{r}
+#| label: final-plots
+#| cache: false
+
+render_saved_plot(
+  paths = file.path(PATH.SINGLE_OMICS_GO_CLUSTERS, c("Heatmap_go_per_omic_name.png", "Main_cluster_timepoint_plot.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Apply the curated GO cluster names and minimum cluster-size filter, then
+    # display the omic composition heatmap and sex/timepoint summary.
+    res_final <- run_final_plots(
+      single_omics_results_path = PATH.SINGLE_OMICS_RESULTS,
+      raw_omic_colors = PARAM.OMIC_COLOR_CODE,
+      omic_renaming   = PARAM.OMIC_NAME,
+      omic_order      = PARAM.OMIC_ORDER,
+      cluster_labels  = go_cluster_labels,
+      min_cluster_size = PARAM.SINGLE_OMICS_MIN_CLUSTER_SIZE,
+      alpha_sig = PARAM.SINGLE_OMICS_ALPHA,
+      heatmap_max_color = PARAM.HEATMAP_MAX_COLOR_CODE,
+      male_color = PARAM.MALE_COLOR,
+      female_color = PARAM.FEMALE_COLOR,
+      skip_if_outputs_exist = !PARAM.REDRAW_PLOTS
+    )
+
+    # run_final_plots() draws both panels directly in the report.
+  }
+)
+```
+
+## Metabolite enrichment and category annotations
+
+```{r}
+#| label: metabolomic-enrichment
+#| cache: false
+#| message: false
+#| warning: false
+
+# Reuse the saved FELLA enrichment, Jaccard matrix and pathway assignments.
+# Recalculation requires explicitly disabling PARAM.SINGLE_OMICS_REUSE_RESULTS.
+res_metab_enrichment <- run_metabolomic_fella_enrichment_clustering(
+  data        = list_de_test$Metabolites$timewise,
+  fella_db_dir = PATH.SINGLE_OMICS_FELLA_DATABASE,
+  cache_rds    = SINGLE_OMICS_KEGG_NAME_CACHE_FILE,
+  p_cut = PARAM.SINGLE_OMICS_METABOLITE_P_CUT,
+  min_input_size = PARAM.SINGLE_OMICS_METABOLITE_MIN_INPUT,
+  methods_to_run = PARAM.SINGLE_OMICS_FELLA_METHODS,
+  t_cut = PARAM.SINGLE_OMICS_METABOLITE_CLUSTER_DISTANCE,
+  skip_if_outputs_exist = PARAM.SINGLE_OMICS_REUSE_RESULTS
+)
+```
+
+```{r}
+#| label: metabolomic-pathway-categories
+#| cache: false
+
+metabolite_cluster_categories <- c(
+  `2`="Ion transport",
+  `3`="Protein activity/signaling",
+  `4`="Oxidative energy metabolism",
+  `5`="Oxidative energy metabolism",
+  `6`="Lipid metabolism",
+  `7`="Immune response",
+  `8`="Hormone/stimulus response",
+  `9`="Oxidative energy metabolism",
+  `10`="Immune response",
+  `11`="Oxidative energy metabolism",
+  `12`="Hormone/stimulus response",
+  `13`="Ion transport",
+  `14`="Protein activity/signaling",
+  `15`="Immune response",
+  `16`="Protein activity/signaling",
+  `17`="Homeostasis",
+  `18`="Ion transport",
+  `19`="Lipid metabolism",
+  `20`="Lipid metabolism",
+  `21`="Oxidative energy metabolism"
+)
+
+metabolite_pathway_overrides <- tibble::tribble(
+  ~`term id`, ~category,
+  "rno03082","Chromatin organization/histones",
+  "rno00220","Oxidative energy metabolism",
+  "rno05100","Immune response",
+  "rno05217","Growth factor pathway",
+  "rno03410","Chromatin organization/histones",
+  "rno05224","Growth factor pathway",
+  "rno05220","Growth factor pathway",
+  "rno05210","Growth factor pathway",
+  "rno04623","Immune response",
+  "rno03030","Microtubule/mitosis",
+  "rno05213","Growth factor pathway",
+  "rno05169","Immune response",
+  "rno03460","Chromatin organization/histones",
+  "rno05214","Growth factor pathway",
+  "rno04640","Immune response",
+  "rno05168","Immune response",
+  "rno03440","Chromatin organization/histones",
+  "rno05166","Immune response",
+  "rno05218","Growth factor pathway",
+  "rno03430","Chromatin organization/histones",
+  "rno04621","Immune response",
+  "rno03450","Chromatin organization/histones",
+  "rno03013","Protein activity/signaling",
+  "rno03420","Chromatin organization/histones",
+  "rno01232","Oxidative energy metabolism",
+  "rno04921","Hormone/stimulus response",
+  "rno04151","Growth factor pathway",
+  "rno05212","Growth factor pathway",
+  "rno01524","Chromatin organization/histones",
+  "rno05215","Growth factor pathway",
+  "rno03060","Protein activity/signaling",
+  "rno03020","Protein activity/signaling",
+  "rno05216","Growth factor pathway",
+  "rno05203","Immune response",
+  "rno05416","Immune response",
+  "rno03015","Protein activity/signaling",
+  "rno04150","Growth factor pathway"
+)
+
+metabolite_cluster_table <- annotate_metabolite_pathway_clusters(
+  cluster_table = res_metab_enrichment$cluster_table,
+  cluster_to_category = metabolite_cluster_categories,
+  reclass_c1 = metabolite_pathway_overrides,
+  cache_file = SINGLE_OMICS_METABOLITE_ANNOTATED_CLUSTER_TABLE_FILE,
+  reuse_results = PARAM.SINGLE_OMICS_REUSE_RESULTS
+)
+```
+
+## Selected pathway trends across molecular layers
+
+```{r}
+#| label: pathway-trends-loop
+#| cache: false
+#| fig-width: 10
+#| fig-height: 6
+#| results: asis
+
+pathways_to_show <- c("Cardiac conduction/muscle contraction", "Oxidative energy metabolism", "Cytoskeleton/ECM", "Ion transport", "Immune response")
+
+# Draw one cross-omic bubble heatmap per curated biological theme,
+# combining GO GSEA results with the annotated metabolomic pathways.
+go_cluster_table <- readRDS(SINGLE_OMICS_GO_FINAL_TABLE_FILE)
+
+for (pathway in pathways_to_show) {
+
+  cat(paste("\n###", pathway, "\n"))
+
+  pathway_png <- file.path(PATH.SINGLE_OMICS_PATHWAY_TRENDS,
+    paste0("bubble_", gsub("[^A-Za-z0-9_\\-]+", "_", pathway), ".png"))
+  render_saved_plot(paths = pathway_png, overwrite = PARAM.REDRAW_PLOTS,
+    draw = function() {
+      res_pathway <- run_global_enrichment_bubble_plot(
+          cluster_name = pathway,
+          single_omics_results_path = PATH.SINGLE_OMICS_RESULTS,
+          raw_omic_colors = PARAM.OMIC_COLOR_CODE,
+          omic_renaming   = PARAM.OMIC_NAME,
+          omic_order      = PARAM.OMIC_ORDER,
+          cluster_labels  = go_cluster_labels,
+          metabolite_cluster_table = metabolite_cluster_table,
+          scope = "all",
+          fella_results_rds = SINGLE_OMICS_FELLA_RESULTS_FILE,
+          final_table = go_cluster_table,
+          out_dir = PATH.SINGLE_OMICS_PATHWAY_TRENDS,
+          alpha = PARAM.SINGLE_OMICS_ALPHA,
+          timepoint_order = timepoints,
+          tp_palette = unname(PARAM.TIMEPOINT_COLOR[timepoints]),
+          sex_cols = c(Male = PARAM.MALE_COLOR, Female = PARAM.FEMALE_COLOR),
+          skip_if_exists = !PARAM.REDRAW_PLOTS,
+          save_png = TRUE
+        )
+    }
+  )
+
+  # The helper draws the heatmap directly and returns only file metadata.
+  cat("\n")
+}
+```

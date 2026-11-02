@@ -1,0 +1,314 @@
+```{r}
+#| label: cvd-comparison-inputs
+#| message: false
+#| warning: false
+
+MOFA_selected_features <- MOFA_SELECTED_FEATURES_FILE
+cor_cutoff <- PARAM.CVD_SELECTED_FEATURE_COR_CUTOFF
+padj_cutoff <- PARAM.CVD_SELECTED_FEATURE_PADJ_CUTOFF
+safe_mkdirs(c(PATH.CARDIAC_COMPARISONS, PATH.CVD_ATLAS_COMPARISON))
+```
+
+# Cardiac comparisons
+
+## Factor-selected features compared with CVD Atlas
+
+```{r}
+#| label: cvd-selected-features
+#| message: false
+#| warning: false
+
+selected_features <- as.data.frame(data.table::fread(MOFA_selected_features, sep = "\t"))
+```
+
+### CVD Atlas ortholog mapping
+
+Reuse the saved disease-effect tables, mapping counts and ortholog-mapping PNG.
+The unused exercise-feature recovery analysis and its exports are omitted.
+
+```{r}
+#| label: cvd-atlas-ortholog-mapping
+#| message: false
+#| warning: false
+#| cache: false
+
+cvd_rat <- prepare_cvd_datasets_for_rat(
+  cvd_atlas_dir = PATH.CVD_ATLAS_DIR,
+  feature_to_gene = feature_to_gene,
+  cardiac_tissues = PARAM.CVD_CARDIAC_CORE_TISSUES,
+  disease_standards = PARAM.CVD_PRIMARY_DISEASE_STANDARDS,
+  output_dir = PATH.CVD_ATLAS_GLOBAL_MAPPING,
+  rerun = PARAM.CARDIAC_COMPARISONS_RERUN,
+  redraw = PARAM.REDRAW_PLOTS
+)
+knitr::include_graphics(cvd_rat$output_files$mapping_plot)
+```
+
+### Overlap enrichment and direction
+
+The saved Fisher/BH statistics and abundance gene-direction calls are reused.
+Direction percentages are summarized from these calls; no duplicate summary
+table is exported. Existing figures are embedded without redrawing.
+
+```{r}
+#| label: cvd-atlas-overlap-enrichment-direction
+#| cache: false
+
+cardiac_disease_labels <- c(
+  "Hypertrophic cardiomyopathy" = "HCM",
+  "Dilated cardiomyopathy" = "DCM",
+  "Restrictive cardiomyopathy" = "RCM",
+  "Ischemic cardiomyopathy" = "ICM",
+  "Chronic heart failure" = "cHF",
+  "Heart failure" = "HF",
+  "Left ventricle heart failure" = "LVHF",
+  "Biventricular heart failure" = "BiVHF",
+  "Heart failure with reduced ejection fraction" = "HFrEF",
+  "Heart failure with preserved ejection fraction" = "HFpEF",
+  "Myocardial ischemia" = "MyoI",
+  "Coronary artery disease" = "CAD",
+  "Compensated hypertrophy" = "CH"
+)
+
+output_path <- PATH.CVD_ATLAS_OVERLAP
+cvd_overlap_enrichment_direction <- run_cvd_overlap_enrichment_direction_step(
+  cvd_genes = cvd_rat$cvd_genes,
+  cvd_proteins = cvd_rat$cvd_proteins,
+  selected_features = selected_features,
+  list_norm_data = list_norm_data,
+  feature_to_gene = feature_to_gene,
+  list_de_test = list_de_test,
+  output_dir = output_path,
+  cor_cutoff = cor_cutoff,
+  padj_cutoff = padj_cutoff,
+  factor_trend_map = PARAM.MOFA_FACTOR_TREND_CATEGORIES,
+  abundance_views = PARAM.CVD_ABUNDANCE_VIEWS,
+  omic_name = PARAM.OMIC_NAME,
+  omic_order = PARAM.OMIC_ORDER,
+  omic_colors = PARAM.OMIC_COLOR,
+  heatmap_max_color = PARAM.HEATMAP_MAX_COLOR_CODE,
+  female_color = PARAM.FEMALE_COLOR,
+  male_color = PARAM.MALE_COLOR,
+  direction_colors = PARAM.CVD_DIRECTION_COLORS,
+  disease_labels = cardiac_disease_labels,
+  rerun = PARAM.CARDIAC_COMPARISONS_RERUN,
+  redraw = PARAM.REDRAW_PLOTS
+)
+knitr::include_graphics(cvd_overlap_enrichment_direction$output_files$heatmap)
+```
+### Manuscript gene-pattern table
+
+Each row identifies a gene in a significant disease-overlap context. Continuous
+programs are labeled Sustained. Patterns are Similar/Opposed for transcript and
+protein abundance; phosphorylation remains NA. Sex is retained to preserve
+female/male differences. Gene names are human Atlas ortholog symbols.
+
+```{r}
+#| label: cvd-atlas-manuscript-gene-summary
+#| message: false
+#| warning: false
+#| cache: false
+
+cvd_manuscript_gene_summary <- export_cvd_atlas_gene_summary(
+  enrichment_stats = cvd_overlap_enrichment_direction$enrichment_stats,
+  cvd_exercise_direction = cvd_overlap_enrichment_direction$cvd_exercise_direction,
+  output_file = CVD_ATLAS_MANUSCRIPT_SUMMARY_FILE,
+  overwrite = PARAM.CARDIAC_COMPARISONS_RERUN
+)
+```
+
+### Functional-category patterns
+
+The category-assignment cache supports the retained sustained-program diverging
+plot and candidate labels. Only that plot is drawn/exported from this step.
+
+```{r}
+#| label: cvd-atlas-enrichment-category-summary
+#| message: false
+#| warning: false
+#| cache: false
+#| fig-width: 4.8
+#| fig-height: 3.4
+
+cvd_enrichment_category_summary <- run_cvd_enrichment_category_summary_step(
+  cvd_exercise_direction = cvd_overlap_enrichment_direction$cvd_exercise_direction,
+  selected_features = selected_features,
+  output_dir = output_path,
+  enrichment_dir = PATH.MULTI_OMIC_GLOBAL_ORA,
+  cor_cutoff = cor_cutoff,
+  padj_cutoff = padj_cutoff,
+  factor_trend_map = PARAM.MOFA_FACTOR_TREND_CATEGORIES,
+  direction_colors = PARAM.CVD_DIRECTION_COLORS,
+  diverging_width = 4.8,
+  compact_diverging = TRUE,
+  rerun = PARAM.CARDIAC_COMPARISONS_RERUN,
+  redraw = PARAM.REDRAW_PLOTS
+)
+knitr::include_graphics(cvd_enrichment_category_summary$output_files$category_diverging_plot)
+```
+
+### Candidate examples
+
+```{r}
+#| label: cvd-atlas-opposed-candidate-heatmap
+#| cache: false
+
+cardiac_candidate_genes <- c(
+  "ITIH5", "COL14A1", "KLHL40", "NCAM1", "PENK",
+  "ENO3", "GPD1", "HSPB6", "AMBP"
+)
+
+cardiac_candidate_categories <- c(
+  ITIH5 = "Cardiac structure / function",
+  COL14A1 = "Cardiac structure / function",
+  KLHL40 = "Cardiac structure / function",
+  NCAM1 = "Cardiac structure / function",
+  PENK = "Cardiac structure / function",
+  ENO3 = "Lipid / fuel metabolism",
+  GPD1 = "Lipid / fuel metabolism",
+  HSPB6 = "Translation / protein turnover",
+  AMBP = "Immune / coagulation"
+)
+
+cardiac_candidate_patterns <- c(
+  ITIH5 = "Opposed", COL14A1 = "Opposed", KLHL40 = "Opposed",
+  NCAM1 = "Opposed", PENK = "Similar", ENO3 = "Opposed",
+  GPD1 = "Opposed", HSPB6 = "Similar", AMBP = "Opposed"
+)
+
+cvd_candidate_opposed_heatmap <- run_cvd_candidate_opposition_heatmap_step(
+  cvd_genes = cvd_rat$cvd_genes,
+  cvd_proteins = cvd_rat$cvd_proteins,
+  cvd_exercise_direction = cvd_overlap_enrichment_direction$cvd_exercise_direction,
+  list_de_test = list_de_test,
+  feature_to_gene = feature_to_gene,
+  selected_features = selected_features,
+  category_summary = cvd_enrichment_category_summary$category_summary,
+  output_dir = output_path,
+  candidate_genes = cardiac_candidate_genes,
+  candidate_categories = cardiac_candidate_categories,
+  candidate_patterns = cardiac_candidate_patterns,
+  endpoint_p_cutoff = 0.05,
+  gene_label_format = "rat",
+  disease_labels = cardiac_disease_labels,
+  direction_colors = PARAM.CVD_DIRECTION_COLORS,
+  width = 5,
+  height = 3,
+  disease_cell_width_mm = 2.5,
+  exercise_cell_width_mm = 2.5,
+  overwrite = PARAM.REDRAW_PLOTS
+)
+knitr::include_graphics(cvd_candidate_opposed_heatmap$output_files$heatmap_plot)
+```
+```{r}
+#| label: cvd-atlas-candidate-exercise-trends
+#| message: false
+#| warning: false
+#| cache: false
+#| fig-width: 3.6
+#| fig-height: 3.6
+
+cvd_candidate_exercise_trends <- run_cvd_candidate_exercise_trend_step(
+  candidate_genes = c("KLHL40", "ENO3"),
+  list_norm_data = list_norm_data,
+  list_de_test = list_de_test,
+  feature_to_gene = feature_to_gene,
+  selected_features = selected_features,
+  output_dir = output_path,
+  female_color = PARAM.FEMALE_COLOR,
+  male_color = PARAM.MALE_COLOR,
+  width = 3.6,
+  height = 3.6,
+  overwrite = PARAM.REDRAW_PLOTS
+)
+knitr::include_graphics(cvd_candidate_exercise_trends$output_files$trend_plot)
+```
+
+
+## Clinical cardiac gene evidence
+
+### Gene2Phenotype disease genes
+
+```{r}
+#| label: cvd-gene2phenotype-dataset
+#| cache: false
+
+# Reuse the frozen Gene2Phenotype resource and existing annotations.
+if (!PARAM.CARDIAC_COMPARISONS_RERUN) {
+  gene2pheno_reference <- read_saved_tables(c(
+    raw = file.path(PATH.CARDIAC_G2P_REFERENCE, "gene2pheno_cardiac_raw.tsv"),
+    normalized = file.path(PATH.CARDIAC_G2P_REFERENCE, "gene2pheno_cardiac_normalized.tsv"),
+    annotated = file.path(PATH.CARDIAC_G2P_REFERENCE, "gene2pheno_cardiac_mechanism_annotated.tsv"),
+    clean = file.path(PATH.CARDIAC_G2P_REFERENCE, "gene2pheno_cardiac_clean.tsv"),
+    summary = file.path(PATH.CARDIAC_G2P_REFERENCE, "gene2pheno_cardiac_dataset_summary.tsv"),
+    rules = file.path(PATH.CARDIAC_G2P_REFERENCE, "gene2pheno_cardiac_cleaning_rules.tsv")
+  ))
+  clinical_g2p_clean <- gene2pheno_reference$clean
+  clinical_g2p_dataset_summary <- gene2pheno_reference$summary
+} else {
+  gene2pheno_dataset <- download_and_prepare_gene2pheno_dataset(output_dir = PATH.CARDIAC_G2P_REFERENCE)
+  clinical_g2p_clean <- gene2pheno_dataset$clinical_g2p_clean
+  clinical_g2p_dataset_summary <- gene2pheno_dataset$clinical_g2p_dataset_summary
+}
+clinical_g2p_dataset_summary
+```
+### Exercise responses of clinical cardiac genes
+
+```{r}
+#| label: cvd-gene2phenotype-exercise-de-summary
+#| cache: false
+
+if (!PARAM.CARDIAC_COMPARISONS_RERUN) {
+  clinical_response_tables <- read_saved_tables(c(
+    feature_map = file.path(PATH.CARDIAC_G2P_RESPONSES, "gene2pheno_cardiac_clinical_feature_map.tsv"),
+    gene_time = file.path(PATH.CARDIAC_G2P_RESPONSES, "gene2pheno_cardiac_de_gene_time_all.tsv"),
+    summary = file.path(PATH.CARDIAC_G2P_RESPONSES, "gene2pheno_cardiac_de_any_8w_summary.tsv")
+  ))
+  clinical_g2p_de_gene_time_all <- clinical_response_tables$gene_time
+} else {
+  clinical_responses <- run_gene2pheno_exercise_de_summary_step(
+    clinical_g2p_clean = clinical_g2p_clean, feature_to_gene = feature_to_gene,
+    list_de_test = list_de_test, output_dir = PATH.CARDIAC_G2P_RESPONSES
+  )
+  clinical_g2p_de_gene_time_all <- clinical_responses$clinical_g2p_de_gene_time_all
+}
+```
+### Gene2Phenotype and ClinGen latest-response heatmap
+
+```{r}
+#| label: cvd-gene2phenotype-clingen-latest-response
+#| cache: false
+
+render_saved_plot(
+  paths = file.path(PATH.CARDIAC_G2P_RESPONSES, "Clinical_CVD_G2P_ClinGen_final_latest_response_heatmap.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    run_gene2pheno_clingen_latest_response_heatmap_step(
+      clinical_g2p_clean = clinical_g2p_clean,
+      clinical_g2p_de_gene_time_all = clinical_g2p_de_gene_time_all,
+      clingen_file = PATH.CLINGEN_DOSAGE_FILE,
+      output_dir = PATH.CARDIAC_G2P_RESPONSES
+    )
+  }
+)
+```
+### Gene-level RNA and protein normalized profiles
+
+```{r}
+#| label: cvd-clinical-gene-normalized-profiles
+#| cache: false
+
+genes_to_profile <- c("FLNC", "BAG3", "MYBPC3", "PKP2")
+
+render_saved_plot(
+  paths = file.path(PATH.CARDIAC_G2P_PROFILES, c("FLNC.png", "BAG3.png", "MYBPC3.png", "PKP2.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    plot_gene_transcript_protein_profiles(
+      gene_names = genes_to_profile, list_norm_data = list_norm_data,
+      feature_to_gene = feature_to_gene, output_dir = PATH.CARDIAC_G2P_PROFILES,
+      width = 5, height = 3
+    )
+  }
+)
+```

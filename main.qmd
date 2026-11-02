@@ -1,0 +1,83 @@
+---
+title: "Rat endurance training cardiac companion"
+subtitle: "Single-omics, multi-omics, cardiac comparisons and cross-tissue analyses"
+date: last-modified
+date-format: long
+
+format:
+  html:
+    theme: litera
+    code-fold: true
+    toc: true
+    toc-expand: true
+    toc-depth: 6
+    number-sections: true
+    embed-resources: true
+    smooth-scroll: true
+
+execute:
+  # Each render prepares shared objects; analysis functions reuse their own caches.
+  cache: false
+  freeze: false
+  error: false
+  warning: false
+  message: false
+
+editor:
+  render-on-save: false
+  viewer: side
+---
+
+# Project setup and shared data
+
+## Load packages, configuration and functions
+
+```{r}
+#| label: project-setup
+#| include: false
+#| cache: false
+
+# For a new R environment, run install_dependencies.R manually before rendering.
+source("R/setup.R")
+```
+
+## Prepare HEART, skeletal muscle and liver data
+
+```{r}
+#| label: project-data-inputs
+#| include: false
+#| cache: false
+
+# Require saved Rn7 inputs by default; rebuild only on an explicit request.
+# HEART objects use unsuffixed names; SKMGN and LIVER use their tissue suffix.
+if (!PARAM.CREATE_INPUT_FILES_OBJECTS) {
+  require_saved_tables(c(
+    file.path(PATH.QC_NORM_FILES, RN7_NORMALIZED_CACHE_FILENAMES[c("HEART", "SKMGN", "LIVER")]),
+    file.path(da_norm_files_path, RN7_DA_CACHE_FILENAMES[c("HEART", "SKMGN", "LIVER")]),
+    PATH.FEATURE_TO_GENE_FILE
+  ))
+}
+initialize_project_data(tissue = c("HEART", "SKMGN", "LIVER"),
+  overwrite_norm = PARAM.CREATE_INPUT_FILES_OBJECTS,
+  overwrite_de = PARAM.CREATE_INPUT_FILES_OBJECTS)
+```
+
+{{< include analysis/_01.Single_omics.qmd >}}
+
+{{< include analysis/_02.Multi_omics.qmd >}}
+
+{{< include analysis/_03.Cardiac_comparisons.qmd >}}
+
+{{< include analysis/_04.Cross_tissue_comparisons.qmd >}}
+
+# Reproducibility
+
+## R session and package versions
+
+```{r}
+#| label: project-session-info
+#| cache: false
+
+# Display the full R/package environment after all analysis pipelines finish.
+utils::sessionInfo()
+```

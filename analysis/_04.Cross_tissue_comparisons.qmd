@@ -1,0 +1,612 @@
+# Cross-tissue comparisons
+
+```{r}
+#| label: cross-tissue-comparison-inputs
+#| message: false
+#| warning: false
+
+# Prepare cross-tissue output folders and shared MOFA input files.
+safe_mkdirs(c(
+  PATH.CROSS_TISSUE_OUTPUT,
+  PATH.CROSS_TISSUE_OUTPUT_TREND_FIT
+))
+
+mofa_samples_loadings_file <- MOFA_SAMPLE_LOADINGS_FILE
+mofa_features_weights_file <- MOFA_FEATURE_WEIGHTS_FILE
+selected_features_file <- MOFA_SELECTED_FEATURES_FILE
+```
+
+
+## DA results comparisons
+
+<!-- HEART, SKMGN and LIVER objects are initialized in main.qmd. -->
+
+```{r}
+#| label: cross-tissue-de-overlap-comparisons
+#| message: false
+#| warning: false
+#| cache: false
+#| fig-width: 7.5
+#| fig-height: 2.05
+
+# Compare DE feature overlap with HEART in skeletal muscle and liver.
+# The timepoint heatmap places Female/Male columns side by side within each tissue.
+# Reuse the retained heatmap and summary table, including the original timing counts.
+my_tissues_data <- list(list_de_test_SKMGN, list_de_test_LIVER)
+my_tissues_names <- c("SKMGN", "LIVER")
+
+cross_tissue_de_comparison <- plot_cross_tissue_de_comparison(
+  list_de_heart = list_de_test,
+  list_of_tissue_lists = my_tissues_data,
+  tissue_names = my_tissues_names,
+  output_dir = PATH.CROSS_TISSUE_DE_COMPARISON,
+  p_cutoff = 0.01,
+  use_adj_p = FALSE,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+knitr::include_graphics(cross_tissue_de_comparison$output_files$timepoint_overlap)
+```
+
+## Factor trends comparisons
+
+### Run the alignment
+
+```{r}
+#| label: cross-tissue-cardiac-factor-alignment
+#| message: false
+#| warning: false
+
+# Fit peripheral feature abundance to sex-specific median cardiac factor loadings.
+# 1. Read cardiac assignments and define settings shared by fits and summaries.
+output_folder <- PATH.CROSS_TISSUE_LINEAR_MODEL
+safe_mkdir(output_folder)
+
+selected_features_heart <- read.table(selected_features_file, sep = '\t', header = TRUE)
+selected_features <- selected_features_heart
+
+tissues_of_interest <- c("SKMGN")
+trajectory_excluded_omics <- c("RRBS", "ATAC_seq", "Ubiquitination")
+cor_cutoff <- 0.4
+pval_cutoff <- 0.05
+use_padj <- TRUE
+
+# 2. Fit each selected feature against every cardiac factor; reuse saved fits.
+trajectory_fit_results <- fit_all_cardiac_factor_trends(
+  selected_features_heart = selected_features_heart,
+  factor_loadings_path = mofa_samples_loadings_file,
+  tissues = tissues_of_interest,
+  normalized_data_dir = da_norm_files_path,
+  output_folder = output_folder,
+  cor_cutoff = cor_cutoff,
+  p_cutoff = pval_cutoff,
+  use_adj_p = use_padj,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+
+# 3. Check observed trajectories against cardiac templates using configured colors.
+render_saved_plot(
+  paths = file.path(output_folder, "Cross_tissue_cardiac_trend_fit_QC.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() plot_cross_tissue_trend_fit_qc(
+    trajectory_fit_results = trajectory_fit_results,
+    trend_table = PARAM.MOFA_FACTOR_TREND_CATEGORIES,
+    factor_loadings_path = mofa_samples_loadings_file,
+    normalized_data_dir = da_norm_files_path,
+    output_filepath = file.path(output_folder, "Cross_tissue_cardiac_trend_fit_QC.png"),
+    tissues = tissues_of_interest,
+    excluded_omics = trajectory_excluded_omics,
+    cor_cutoff = cor_cutoff,
+    p_cutoff = pval_cutoff,
+    use_adj_p = use_padj,
+    min_features = 3,
+    feature_line_alpha = 0.07,
+    panel_layout = "horizontal",
+    output_width = 7.5,
+    output_height = 2.85
+  )
+)
+
+# 4. Compare the best peripheral matches with the original cardiac trends.
+# The Conserved/Different trend/Opposed palette comes from config_plots.R.
+render_saved_plot(
+  paths = file.path(output_folder, "Cross_tissue_cardiac_trajectory_alluvial.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() plot_cross_tissue_trajectory_alluvial(
+    trajectory_fit_results = trajectory_fit_results,
+    trend_table = PARAM.MOFA_FACTOR_TREND_CATEGORIES,
+    output_filepath = file.path(output_folder, "Cross_tissue_cardiac_trajectory_alluvial.png"),
+    tissues = tissues_of_interest,
+    excluded_omics = trajectory_excluded_omics,
+    cor_cutoff = cor_cutoff,
+    p_cutoff = pval_cutoff,
+    use_adj_p = use_padj,
+    stratum_padding_width = 0.8,
+    text_size_multiplier = 1.5,
+    external_omic_count_max_fraction = 0.08,
+    external_omic_count_label_gap_fraction = 0.04,
+    output_width = 16,
+    output_height = 6
+  )
+)
+```
+
+
+### Global comparison with cardiac enrichment analysis
+
+```{r}
+#| label: skmgn-cardiac-pathway-overlap
+#| message: false
+#| warning: false
+#| cache: false
+
+# Test cardiac pathway-feature overlap among SKMGN trajectory outcomes.
+
+# 1. Prepare required input/outputs
+ora_enrichment_folder <- PATH.MULTI_OMIC_GLOBAL_ORA
+features_weights <- read.table(mofa_features_weights_file, sep = '\t', header = TRUE)
+
+# 2. Reuse the pathway-detail table required by the category figure.
+cardiac_enrichment_across_sex <- map_cardiac_enrichment_cross_sex(
+  ora_folder = ora_enrichment_folder,
+  selected_features_heart = selected_features_heart,
+  features_weights = features_weights,
+  trajectory_fit_results = trajectory_fit_results,
+  trend_table = PARAM.MOFA_FACTOR_TREND_CATEGORIES,
+  feature_to_gene = feature_to_gene,
+  tissues = c("SKMGN"),
+  excluded_omics = c("RRBS", "ATAC_seq", "Ubiquitination"),
+  cor_cutoff = 0.4,
+  p_cutoff = 0.05,
+  use_adj_p = TRUE,
+  enrichment_cutoff = 0.05,
+  output_folder = PATH.CROSS_TISSUE_CARDIAC_ENRICHMENT_OUTPUT,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+```
+
+```{r}
+#| label: skmgn-cardiac-category-outcomes
+#| message: false
+#| warning: false
+#| cache: false
+
+# Summarize SKMGN alignment in four molecular layers; colors/order come from config.
+# Reuse the saved PNG; rebuilding its counts/plot is an explicit action.
+render_saved_plot(
+  paths = file.path(PATH.CROSS_TISSUE_CARDIAC_ENRICHMENT_OUTPUT, "Cross_tissue_cardiac_category_outcomes.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    metabolite_class_map_file <- file.path(
+      PATH.METABOLISM_REFMET_CLASS_OVERVIEW,
+      "Metabolite_factor_class_summary_available_metabolites.tsv"
+    )
+
+    metabolite_class_map <- if (file.exists(metabolite_class_map_file)) {
+      read.table(
+        metabolite_class_map_file,
+        sep = "\t",
+        header = TRUE,
+        quote = "",
+        fill = TRUE,
+        stringsAsFactors = FALSE,
+        check.names = FALSE
+      )
+    } else {
+      NULL
+    }
+
+    plot_cross_tissue_cardiac_category_outcomes(
+      detail_table = cardiac_enrichment_across_sex$combined_detail,
+      tissues = c("SKMGN"),
+      trajectory_fit_results = trajectory_fit_results,
+      selected_features_heart = selected_features_heart,
+      trend_table = PARAM.MOFA_FACTOR_TREND_CATEGORIES,
+      metabolite_class_map = metabolite_class_map,
+      cor_cutoff = 0.4,
+      p_cutoff = pval_cutoff,
+      use_adj_p = use_padj,
+      show_sex_markers = FALSE,
+      output_dir = PATH.CROSS_TISSUE_CARDIAC_ENRICHMENT_OUTPUT,
+      output_prefix = "Cross_tissue_cardiac_category_outcomes",
+      width = 6
+    )
+  }
+)
+```
+
+
+### Cardiac–other-tissue feature alignment examples
+
+```{r}
+#| label: cardiac-other-tissues-features-alignment-examples
+#| cache: false
+#| message: false
+#| warning: false
+
+structural_examples <- tibble::tribble(
+  ~gene,      ~omic,
+  "Fhl1",     "Proteomic",
+  "Pdlim3",   "Proteomic",
+  "Xirp2",    "Proteomic"
+)
+
+# Compare HEART and SKMGN using the curated examples and shared timepoint boxplot.
+cardiac_other_tissues_features_alignment_examples <-
+  plot_cardiac_other_tissues_features_alignment_examples(
+    gene_omics = structural_examples,
+    output_dir = PATH.CROSS_TISSUE_FEATURE_ALIGNMENT_EXAMPLES,
+    individual_width = 2.4,
+    individual_height = 1.9975,
+    compact_width = TRUE,
+    overwrite = PARAM.REDRAW_PLOTS
+  )
+knitr::include_graphics(cardiac_other_tissues_features_alignment_examples$output_files)
+```
+## ECM-specific alignment
+
+```{r}
+#| label: ecm-heart-skmgn-endpoint-dumbbell
+#| message: false
+#| warning: false
+#| cache: false
+
+# Reuse the ECM gene set shown beside the cardiac structural caller in analysis 02.
+# Row tiles use the shared omic colors.
+render_saved_plot(
+  paths = file.path(PATH.CROSS_TISSUE_OUTPUT, "04.Structural_examples", "ECM_8w_HEART_SKMGN_dumbbell.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() plot_cross_tissue_ecm_endpoint_dumbbell(
+    genes = cardiac_structure_genes$ECM,
+    selected_features_tbl = read.delim(MOFA_SELECTED_FEATURES_FILE),
+    output_dir = file.path(
+      PATH.CROSS_TISSUE_OUTPUT,
+      "04.Structural_examples"
+    ),
+    show_same_direction_counts = TRUE,
+    width = 3.5,
+    height = 4.86,
+    gene_label_size = 12
+  )
+)
+
+```
+## Metabolic comparisons across tissues
+
+The pathway and metabolite display definitions are shared with the cardiac
+plots and appear beside their first callers in analysis 02.
+
+```{r}
+#| label: metabolism-peripheral-pathway-trends
+#| cache: false
+
+render_saved_plot(
+  paths = file.path(PATH.CROSS_TISSUE_METABOLISM_TRENDS, c("BCAA_amino_acid_input_SKMGN.png", "ETC_OXPHOS_SKMGN.png", "Fatty_acid_handling_SKMGN.png", "Mitochondrial_cofactors_redox_metabolism_SKMGN.png", "Mitochondrial_fatty_acid_beta_oxidation_SKMGN.png", "Mitochondrial_gene_expression_maintenance_SKMGN.png", "Peroxisomal_lipid_metabolism_SKMGN.png", "Pyruvate_routing_PDH_regulation_SKMGN.png", "TCA_cycle_SKMGN.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Plot curated pathways using cached tissue data and cardiac-selected assignments.
+    metabolism_trends <- plot_metabolic_pathway_trends(
+      tissues = "SKMGN",
+      modules = metabolic_pathways,
+      output_dir = PATH.CROSS_TISSUE_METABOLISM_TRENDS,
+      selected_features_tbl = read.table(
+        MOFA_SELECTED_FEATURES_FILE, sep = "\t", header = TRUE
+      ),
+      feature_to_gene_tbl = feature_to_gene,
+      rerun_plot = TRUE,
+      width = 3
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-transcript-protein-heatmap-summaries
+#| cache: false
+
+metabolic_heatmap_modules <- list(
+  Fuel_handling_and_entry = list(
+    title = "Fuel handling and entry",
+    plot_stub = "Fuel_handling_and_entry",
+    subgroups = list(
+      Fatty_acid_handling = list(
+        title = "Fatty-acid handling",
+        plot_stub = "Fatty_acid_handling",
+        example_genes = c("Lpl", "Fabp3", "Acsl1", "Plin5", "Mlycd", "Crat")
+      ),
+      Peroxisomal_lipid_metabolism = list(
+        title = "Peroxisomal lipid metabolism",
+        plot_stub = "Peroxisomal_lipid_metabolism",
+        example_genes = c("Acox1", "Acaa1a", "Phyh", "Eci2", "Nudt7")
+      ),
+      Mitochondrial_fatty_acid_beta_oxidation = list(
+        title = "Mitochondrial FAO",
+        plot_stub = "Mitochondrial_fatty_acid_beta_oxidation",
+        example_genes = c("Cpt1b", "Slc25a20", "Cpt2", "Acadvl", "Acadm", "Hadhb", "Echs1")
+      ),
+      Pyruvate_routing_PDH_regulation = list(
+        title = "Pyruvate routing and PDH regulation",
+        plot_stub = "Pyruvate_routing_PDH_regulation",
+        example_genes = c("Pdha1", "Pdhb", "Dlat", "Pdk4", "Pdp2", "Pc")
+      )
+    )
+  ),
+  Mitochondrial_carbon_oxidation = list(
+    title = "Mitochondrial carbon oxidation",
+    plot_stub = "Mitochondrial_carbon_oxidation",
+    subgroups = list(
+      BCAA_amino_acid_input = list(
+        title = "BCAA / amino-acid input",
+        plot_stub = "BCAA_amino_acid_input",
+        example_genes = c("Bckdha", "Bckdk", "Dbt", "Hibch", "Ivd", "Mmut")
+      ),
+      TCA_cycle = list(
+        title = "TCA cycle",
+        plot_stub = "TCA_cycle",
+        example_genes = c("Cs", "Aco2", "Idh3a", "Ogdh", "Sdha", "Fh", "Mdh2")
+      )
+    )
+  ),
+  Oxidative_capacity_and_mitochondrial_support = list(
+    title = "Oxidative capacity and mitochondrial support",
+    plot_stub = "Oxidative_capacity_and_mitochondrial_support",
+    subgroups = list(
+      ETC_OXPHOS = list(
+        title = "ETC / OXPHOS",
+        plot_stub = "ETC_OXPHOS",
+        example_genes = c("Ndufs1", "Ndufs4", "Uqcrb", "Cycs", "Mt-co3", "Atp5f1b", "Atp5f1c")
+      ),
+      Mitochondrial_gene_expression_maintenance = list(
+        title = "Mitochondrial gene expression / maintenance",
+        plot_stub = "Mitochondrial_gene_expression_maintenance",
+        example_genes = c("Tfam", "Mrps18b", "Gfm1", "Tsfm", "Pnpt1", "Lonp1", "Dguok")
+      ),
+      Mitochondrial_cofactors_redox_metabolism = list(
+        title = "Mitochondrial cofactors and redox metabolism",
+        plot_stub = "Mitochondrial_cofactors_redox_metabolism",
+        example_genes = c("Coq4", "Coq9", "Lias", "Nadk2", "Shmt2", "Dhodh")
+      )
+    )
+  )
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_HEATMAP_SUMMARIES, c("Fuel_handling_and_entry_HEART_SKMGN_LIVER.png", "Mitochondrial_carbon_oxidation_HEART_SKMGN_LIVER.png", "Oxidative_capacity_and_mitochondrial_support_HEART_SKMGN_LIVER.png")),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Compare curated metabolic gene/protein modules across tissues, sexes and weeks.
+    metabolism_heatmaps <- plot_cross_tissue_metabolism_heatmaps(
+      tissues = c("HEART", "SKMGN", "LIVER"),
+      modules = metabolic_heatmap_modules,
+      output_dir = PATH.METABOLISM_HEATMAP_SUMMARIES,
+      de_lists = list(
+        HEART = list_de_test,
+        SKMGN = list_de_test_SKMGN,
+        LIVER = list_de_test_LIVER
+      ),
+      feature_to_gene_tbl = feature_to_gene,
+      plot_name = "HEART_SKMGN_LIVER",
+      width = 8,
+      text_size = 12,
+      output_format = "png"
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-cross-tissue-metabolite-summary
+#| cache: false
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_METABOLITE_SUMMARY_HEATMAP, "HEART_SKMGN_LIVER_metabolism_schema_metabolites_all_functions.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    metabolism_cross_tissue_metabolites <- plot_metabolism_metabolite_summary_heatmaps(
+      de_lists = list(HEART = list_de_test, SKMGN = list_de_test_SKMGN, LIVER = list_de_test_LIVER),
+      schema_feature_ids = metabolite_feature_ids, schema_labels = metabolite_function_labels,
+      output_dir = PATH.METABOLISM_METABOLITE_SUMMARY_HEATMAP, scope = "cross_tissue", dpi = 600
+    )
+  }
+)
+```
+
+```{r}
+#| label: metabolism-heart-liver-triglyceride-trends
+#| cache: false
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_HEART_LIVER_TRIGLYCERIDES, "TG_heart_liver_all_features_zscore_vertical.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Use all quantified TG features in the shared normalized-data objects.
+    # Curves show animal-score medians; ribbons show the between-animal IQR.
+    heart_liver_triglyceride_trends <- plot_heart_liver_triglyceride_trends(
+      norm_data_by_tissue = list(HEART = list_norm_data, LIVER = list_norm_data_LIVER),
+      pheno_tbl = PHENO,
+      output_dir = PATH.METABOLISM_HEART_LIVER_TRIGLYCERIDES,
+      dpi = 600
+    )
+  }
+)
+```
+
+## Disease-associated metabolic and stress responses across tissues
+
+```{r}
+#| label: shared-cardiac-disease-evidence-inputs
+#| cache: false
+#| include: false
+
+# Require saved Heart–CVD evidence; refresh only on an explicit rerun.
+# Disease strips summarize gene-level evidence; they do not test individual cells.
+remodeling_cvd_inputs <- prepare_cvd_remodeling_inputs(
+  selected_features = read.table(SELECTED_FEATURES_WITH_SCORE_FILE, sep = "\t", header = TRUE),
+  list_norm_data = list_norm_data,
+  feature_to_gene = feature_to_gene,
+  list_de_test = list_de_test,
+  rerun = PARAM.MULTI_OMICS_MODEL_RERUN_MODEL
+)
+```
+
+```{r}
+#| label: metabolism-cardiac-disease-specific-comparison
+#| cache: false
+
+metabolic_disease_genes <- c(
+  APOC1 = "Lipoprotein-associated lipid handling",
+  APOC2 = "Lipoprotein-associated lipid handling",
+  APOC3 = "Lipoprotein-associated lipid handling",
+  APOE = "Lipoprotein-associated lipid handling",
+  SLC2A4 = "Glucose/glycogen and intermediary metabolism",
+  HK2 = "Glucose/glycogen and intermediary metabolism",
+  PYGM = "Glucose/glycogen and intermediary metabolism",
+  ENO3 = "Glucose/glycogen and intermediary metabolism",
+  GPD1 = "Glucose/glycogen and intermediary metabolism",
+  PNPLA2 = "Lipid mobilization and fatty-acid processing",
+  HACL1 = "Lipid mobilization and fatty-acid processing",
+  PERM1 = "Mitochondrial oxidative adaptation",
+  NDUFA12 = "Mitochondrial oxidative adaptation",
+  UQCRC2 = "Mitochondrial oxidative adaptation",
+  COX7A2 = "Mitochondrial oxidative adaptation"
+)
+
+render_saved_plot(
+  paths = file.path(PATH.METABOLISM_CARDIAC_DISEASES_FOCUS, "HEART_SKMGN_LIVER_CVD_direction_genes_all_timepoints.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Compare exercise DE for the curated metabolic genes with saved HEART-CVD evidence.
+    # The disease strip summarizes gene/layer direction; stars mark raw feature p <= 0.01.
+    metabolism_cardiac_disease_heatmap <- plot_metabolism_cardiac_disease_heatmap(
+      gene_function_map = metabolic_disease_genes,
+      cvd_direction_tbl = remodeling_cvd_inputs$direction,
+      de_lists = list(HEART = list_de_test, SKMGN = list_de_test_SKMGN, LIVER = list_de_test_LIVER),
+      feature_to_gene_tbl = feature_to_gene,
+      output_dir = PATH.METABOLISM_CARDIAC_DISEASES_FOCUS,
+      dpi = 600
+    )
+  }
+)
+```
+
+```{r}
+#| label: coagulation-inflammation-stress-inputs
+#| cache: false
+#| include: false
+
+# 1. Reuse abundance-layer DE objects initialized in the main document.
+remodeling_de_lists <- lapply(
+  list(HEART = list_de_test, SKMGN = list_de_test_SKMGN, LIVER = list_de_test_LIVER),
+  function(tissue_de) tissue_de[c("Proteomic", "Transcriptomic")]
+)
+
+# 2. Reuse the Heart–CVD inputs already prepared for the metabolism panel.
+remodeling_disease_direction <- remodeling_cvd_inputs$direction
+remodeling_disease_tables <- remodeling_cvd_inputs$disease_tables
+```
+
+```{r}
+#| label: supplementary-stress-defense-multi-tissue-heatmap
+#| cache: false
+
+stress_defense_modules <- list(
+  chaperone_proteostasis = list(
+    title = "Chaperone/proteostasis",
+    example_genes = c("Hspa1b", "Hsph1", "Hspb1", "Hspb6", "Hsp90aa1", "Hspd1", "Hspa9", "Bag3")
+  ),
+  mitochondrial_redox = list(
+    title = "Mitochondrial/redox defense",
+    example_genes = c("Msrb2", "Prdx3", "Sod2", "Glrx5", "Txnrd1")
+  ),
+  cytoprotective_electrophile = list(
+    title = "Cytoprotective/electrophile defense",
+    example_genes = c("Cryab", "Gsto1", "Gsta4", "Glrx3")
+  )
+)
+
+render_saved_plot(
+  paths = file.path(PATH.COAGULATION_INFLAMMATION_STRESS, "Proteostasis_redox_stress_defense_HEART_SKMGN_LIVER.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Plot curated protein stress-defense modules using the shared inputs above.
+    stress_defense_heatmap <- plot_cardiac_remodeling_heatmap(
+      modules = stress_defense_modules, omic = "Proteomic",
+      de_lists = remodeling_de_lists, feature_to_gene_tbl = feature_to_gene,
+      disease_direction_table = remodeling_disease_direction,
+      disease_tables = remodeling_disease_tables,
+      output_dir = PATH.COAGULATION_INFLAMMATION_STRESS,
+      plot_name = "Proteostasis_redox_stress_defense_HEART_SKMGN_LIVER",
+      height = 4.8, dpi = 600
+    )
+  }
+)
+```
+
+```{r}
+#| label: supplementary-immune-transcript-multi-tissue-heatmap
+#| cache: false
+
+immune_transcript_modules <- list(
+  immune_stress_remodeling = list(
+    title = "Immune/stress transcriptional remodeling",
+    example_genes = c("Egr1", "Il10rb", "Cx3cl1", "Il6st", "Lyz2", "Ifitm3", "Tap2", "Irf7")
+  )
+)
+
+render_saved_plot(
+  paths = file.path(PATH.COAGULATION_INFLAMMATION_STRESS, "Immune_stress_transcriptional_remodeling_HEART_SKMGN_LIVER.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Plot curated immune/stress transcripts with their matching disease evidence.
+    immune_transcript_heatmap <- plot_cardiac_remodeling_heatmap(
+      modules = immune_transcript_modules, omic = "Transcriptomic",
+      de_lists = remodeling_de_lists, feature_to_gene_tbl = feature_to_gene,
+      disease_direction_table = remodeling_disease_direction,
+      disease_tables = remodeling_disease_tables,
+      output_dir = PATH.COAGULATION_INFLAMMATION_STRESS,
+      plot_name = "Immune_stress_transcriptional_remodeling_HEART_SKMGN_LIVER",
+      height = 4, dpi = 600
+    )
+  }
+)
+```
+
+```{r}
+#| label: supplementary-complement-multi-tissue-heatmap
+#| cache: false
+
+complement_modules <- list(
+  complement = list(
+    title = "Complement",
+    example_genes = c("C3", "Cfh", "Masp2", "Mbl1", "Cfi")
+  ),
+  contact_kinin = list(
+    title = "Contact / kinin system",
+    example_genes = c("Klkb1", "F12", "Kng1", "Kng2")
+  ),
+  coagulation_fibrinolysis = list(
+    title = "Coagulation / fibrinolysis",
+    example_genes = c("F9", "Plg", "Cpb2")
+  ),
+  plasma_protease_regulators = list(
+    title = "Plasma protease regulators",
+    example_genes = c("Cpn1", "Serpina4", "Itih1", "Ambp", "Apoh")
+  )
+)
+
+render_saved_plot(
+  paths = file.path(PATH.COAGULATION_INFLAMMATION_STRESS, "Complement_hemostatic_remodeling_HEART_SKMGN_LIVER.png"),
+  overwrite = PARAM.REDRAW_PLOTS,
+  draw = function() {
+    # Plot curated complement, coagulation and plasma-regulator protein modules.
+    complement_heatmap <- plot_cardiac_remodeling_heatmap(
+      modules = complement_modules, omic = "Proteomic",
+      de_lists = remodeling_de_lists, feature_to_gene_tbl = feature_to_gene,
+      disease_direction_table = remodeling_disease_direction,
+      disease_tables = remodeling_disease_tables,
+      output_dir = PATH.COAGULATION_INFLAMMATION_STRESS,
+      plot_name = "Complement_hemostatic_remodeling_HEART_SKMGN_LIVER",
+      height = 4.8, dpi = 600
+    )
+  }
+)
+```
